@@ -69,6 +69,22 @@ CHANNEL_MODELS_FILE = os.path.join(DATA_DIR, "channel_models.json")
 KEYS_FILE = os.path.join(BASE_DIR, "config", "gemini_keys.txt")
 AI_CONFIG_FILE = os.path.join(BASE_DIR, "config", "ai_config.json")
 
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3-flash-preview",
+]
+DEPRECATED_GEMINI_MODEL_RE = re.compile(r"(?:gemini-(?:1\.0|1\.5|2\.0|2\.5)\b|latest)", re.I)
+
+
+def is_deprecated_gemini_model(model_name: Optional[str]) -> bool:
+    """Kiểm tra model Gemini cũ đã bị Google ngừng hỗ trợ (1.0/1.5/2.0/2.5/latest)."""
+    if not model_name:
+        return True
+    return bool(DEPRECATED_GEMINI_MODEL_RE.search(model_name.strip()))
+
 
 def load_ai_runtime_config() -> Dict[str, str]:
     """Đọc cấu hình proxy/base URL cho Gemini & OpenRouter (config/ai_config.json + .env)."""
@@ -395,17 +411,21 @@ class StorageManager:
         self.init()
 
     def init(self):
-        """Nạp cấu hình model theo kênh từ đĩa."""
+        """Nạp cấu hình model theo kênh từ đĩa và tự nâng cấp model cũ đã ngừng hỗ trợ."""
         os.makedirs(DATA_DIR, exist_ok=True)
         if os.path.exists(CHANNEL_MODELS_FILE):
             try:
+                migrated = False
                 with open(CHANNEL_MODELS_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     for ch_id, model in data.items():
-                        if any(x in model for x in ["1.5", "latest", "3.5-flash", "3.6-flash", "3.7-flash", "3.8-flash"]):
-                            self.channel_models[str(ch_id)] = "gemini-2.5-flash"
+                        if is_deprecated_gemini_model(model):
+                            self.channel_models[str(ch_id)] = DEFAULT_GEMINI_MODEL
+                            migrated = True
                         else:
                             self.channel_models[str(ch_id)] = model
+                if migrated:
+                    self.save_channel_models()
                 print(f"💾 [AI Storage] Đã nạp cấu hình model cho {len(self.channel_models)} kênh.")
             except Exception as e:
                 print(f"⚠️ [AI Storage] Lỗi nạp channel_models.json: {e}")
@@ -421,13 +441,13 @@ class StorageManager:
 
     def get_channel_model(self, channel_id: int, fallback_model: str) -> str:
         ch_key = str(channel_id)
+        safe_fallback = fallback_model if (fallback_model and not is_deprecated_gemini_model(fallback_model)) else DEFAULT_GEMINI_MODEL
         saved = self.channel_models.get(ch_key)
-        if saved and any(x in saved for x in ["1.5", "latest", "3.5-flash", "3.6-flash", "3.7-flash", "3.8-flash"]):
-            upgraded = fallback_model or "gemini-2.5-flash"
-            self.channel_models[ch_key] = upgraded
+        if saved and is_deprecated_gemini_model(saved):
+            self.channel_models[ch_key] = safe_fallback
             self.save_channel_models()
-            return upgraded
-        return saved or fallback_model
+            return safe_fallback
+        return saved or safe_fallback
 
     def set_channel_model(self, channel_id: int, model_name: str):
         self.channel_models[str(channel_id)] = model_name
@@ -488,10 +508,11 @@ class AIServiceCore:
     def __init__(self, key_pool: GeminiKeyPool):
         self.key_pool = key_pool
         self.openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-        self.default_model = "gemini-2.5-flash"
+        self.default_model = DEFAULT_GEMINI_MODEL
         self.available_gemini_models: List[Dict[str, str]] = []
         self.available_openrouter_models: List[Dict[str, str]] = []
         self.region_blocked: bool = False
+        self._deprecated_models: set = set()
 
     def _gemini_base_url(self) -> str:
         cfg = load_ai_runtime_config()
@@ -517,8 +538,8 @@ class AIServiceCore:
         elif "pro" in m_id:
             score += 40
 
-        if "1.5" in m_id or "1.0" in m_id:
-            score -= 200
+        if is_deprecated_gemini_model(m_id) or m_id in self._deprecated_models:
+            score -= 300
         if any(x in m_id for x in ["tts", "image", "transcribe", "robotics", "banana", "clip", "embedding", "aqa"]):
             score -= 500
         if "exp" in m_id or "preview" in m_id:
@@ -546,6 +567,8 @@ class AIServiceCore:
                             methods = m.get("supportedGenerationMethods", [])
                             if "generateContent" in methods:
                                 clean_id = m.get("name", "").replace("models/", "")
+                                if is_deprecated_gemini_model(clean_id) or clean_id in self._deprecated_models:
+                                    continue
                                 if any(x in clean_id.lower() for x in ["embedding", "aqa", "tts", "image", "transcribe", "robotics", "banana", "clip"]):
                                     continue
                                 models_list.append({
@@ -577,11 +600,12 @@ class AIServiceCore:
             print(f"✅ [AIService] Đã đồng bộ {len(models_list)} models. Mặc định: {self.default_model}")
         else:
             self.available_gemini_models = [
-                {"id": "gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "description": "Nhanh, ổn định"},
-                {"id": "gemini-2.5-flash-lite", "displayName": "Gemini 2.5 Flash Lite", "description": "Siêu tốc, tiết kiệm quota"},
-                {"id": "gemini-2.0-flash", "displayName": "Gemini 2.0 Flash", "description": "Dự phòng ổn định"},
+                {"id": "gemini-3.5-flash-lite", "displayName": "Gemini 3.5 Flash Lite", "description": "Siêu tốc, tiết kiệm quota, ổn định"},
+                {"id": "gemini-3.1-flash-lite", "displayName": "Gemini 3.1 Flash Lite", "description": "Nhanh, dự phòng ổn định"},
+                {"id": "gemini-3.8-flash", "displayName": "Gemini 3.8 Flash", "description": "Thông minh, thế hệ mới"},
+                {"id": "gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "description": "Dự phòng mạnh mẽ"},
             ]
-            self.default_model = "gemini-2.5-flash"
+            self.default_model = DEFAULT_GEMINI_MODEL
 
         return self.available_gemini_models
 
@@ -651,39 +675,43 @@ class AIServiceCore:
                 "parts": [{"text": system_instruction.strip()}]
             }
 
-        # Danh sách model dự phòng thực tế ưu tiên tốc độ & quota cao
+        # Danh sách model dự phòng ưu tiên model đã sync mới nhất + fallback 3.x (loại bỏ model đã deprecated/404)
+        synced_ids = [m["id"] for m in self.available_gemini_models[:6] if isinstance(m, dict) and m.get("id")]
         candidate_models = [
             target_model,
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
+            self.default_model,
+            *synced_ids,
+            *FALLBACK_GEMINI_MODELS,
         ]
         models_to_try = []
         for m in candidate_models:
-            if m and not any(x in m for x in ["latest", "1.5", "3.5-flash", "3.6-flash", "3.7-flash", "3.8-flash"]) and m not in models_to_try:
+            if m and not is_deprecated_gemini_model(m) and m not in self._deprecated_models and m not in models_to_try:
                 models_to_try.append(m)
 
         if not models_to_try:
-            models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+            models_to_try = list(FALLBACK_GEMINI_MODELS)
 
         last_error_msg = ""
-        used_model = target_model
+        used_model = models_to_try[0]
         reply_text = ""
 
         # Thử tối đa qua toàn bộ Key trong Pool (Round-Robin chống hết quota 1 key)
-        max_attempts = max(6, len(self.key_pool.keys) * 2)
+        max_attempts = max(6, len(self.key_pool.keys) * 2, len(models_to_try) + 2)
         base_url = self._gemini_base_url()
         proxy = self._gemini_proxy()
+        model_idx = 0
 
         async with aiohttp.ClientSession() as session:
             for attempt in range(max_attempts):
+                if not models_to_try:
+                    break
+
                 key_info = await self.key_pool.get_next_available_key()
                 if not key_info:
                     last_error_msg = "Toàn bộ API Keys trong Pool đang cooldown quota. Thử lại sau 30-60s."
                     break
 
-                current_model = models_to_try[attempt % len(models_to_try)]
+                current_model = models_to_try[model_idx % len(models_to_try)]
                 url = f"{base_url}/v1beta/models/{current_model}:generateContent?key={key_info.key}"
 
                 try:
@@ -711,8 +739,9 @@ class AIServiceCore:
                                 "công kích cá nhân",
                                 "xúc phạm người khác"
                             ])
-                            if is_refusal and attempt < len(models_to_try) - 1:
+                            if is_refusal and model_idx < len(models_to_try) - 1:
                                 reply_text = ""
+                                model_idx += 1
                                 continue
 
                             key_info.mark_success()
@@ -728,8 +757,22 @@ class AIServiceCore:
                                 self.region_blocked = True
                                 last_error_msg = "IP host bị Google chặn vùng Gemini. Hãy điền GEMINI_BASE_URL (Cloudflare Worker proxy) trong Dashboard → AI & Gemini."
                                 break
+                            elif status == 404 or "no longer available" in low_err or "not found for api version" in low_err:
+                                self._deprecated_models.add(current_model)
+                                models_to_try = [m for m in models_to_try if m != current_model]
+                                suggested = re.search(r"use\s+models/(gemini-[a-zA-Z0-9._-]+)", err_body, re.I)
+                                if suggested:
+                                    rec_model = suggested.group(1)
+                                    if rec_model not in self._deprecated_models and rec_model not in models_to_try:
+                                        models_to_try.insert(0, rec_model)
+                                if self.default_model == current_model and models_to_try:
+                                    self.default_model = models_to_try[0]
+                                model_idx = 0
+                                print(f"⚠️ [AIService] Model {current_model} bị Google ngừng hỗ trợ (404) -> tự loại bỏ & chuyển sang {models_to_try[0] if models_to_try else 'N/A'}.")
+                                continue
                             elif status in (429, 503) or "quota" in low_err or "resource_exhausted" in low_err:
                                 key_info.mark_cooldown(60, err_body[:100])
+                                model_idx += 1
                                 print(f"⚠️ [AIService] Key [{key_info.masked_key}] hết quota ({status}) → tự chuyển sang key kế tiếp...")
                                 continue
                             elif status in (400, 403) and ("api_key_invalid" in low_err or "api key not valid" in low_err or "unauthenticated" in low_err):
@@ -737,16 +780,19 @@ class AIServiceCore:
                                 print(f"❌ [AIService] Key [{key_info.masked_key}] không hợp lệ -> loại khỏi Pool.")
                                 continue
                             else:
+                                model_idx += 1
                                 print(f"⚠️ [AIService] Lỗi {current_model} ({key_info.masked_key}): {last_error_msg}")
                                 continue
 
                 except asyncio.TimeoutError:
                     last_error_msg = f"Timeout sau 25s khi gọi {current_model}"
                     key_info.mark_cooldown(30, "Timeout")
+                    model_idx += 1
                     print(f"⏳ [AIService] Timeout trên model {current_model} -> Chuyển sang key/model khác...")
                     continue
                 except Exception as ex:
                     last_error_msg = str(ex)
+                    model_idx += 1
                     print(f"⚠️ [AIService] Exception: {ex}")
                     continue
 

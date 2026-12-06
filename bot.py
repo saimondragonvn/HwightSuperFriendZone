@@ -8265,7 +8265,7 @@ async def cmd_ask(ctx: commands.Context, *, question: str):
             "Quý khách có thể gõ `>banggia` hoặc `>createticket` để được hỗ trợ ngay nhé!"
         )
 
-    models_to_try = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.8-flash"]
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3-flash-preview"]
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": GEMINI_API_KEY.strip(),

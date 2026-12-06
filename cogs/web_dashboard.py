@@ -1491,7 +1491,7 @@ async def h_products_put(request: web.Request):
 
 # ---------- AI & GEMINI MULTI-KEY POOL API ----------
 def _ai_cog(bot: commands.Bot):
-    return bot.get_cog("AIChatbot")
+    return bot.get_cog("AI Chatbot") or bot.get_cog("AIChatbot")
 
 
 async def h_ai_keys_get(request: web.Request):
@@ -1502,7 +1502,7 @@ async def h_ai_keys_get(request: web.Request):
     if not cog:
         return web.json_response({
             "ok": True, "loaded": False, "total_keys": 0, "active": 0, "cooldown": 0, "dead": 0,
-            "total_requests": 0, "total_success": 0, "keys": [], "default_model": "gemini-2.5-flash",
+            "total_requests": 0, "total_success": 0, "keys": [], "default_model": "gemini-3.5-flash-lite",
             "region_blocked": False, "runtime": runtime,
         })
     st = cog.key_pool.get_stats()
@@ -1526,7 +1526,7 @@ async def h_ai_keys_get(request: web.Request):
         "dead": st["dead"],
         "total_requests": st["total_requests"],
         "total_success": st["total_success"],
-        "default_model": getattr(cog.ai_service, "default_model", "gemini-2.5-flash"),
+        "default_model": getattr(cog.ai_service, "default_model", "gemini-3.5-flash-lite"),
         "region_blocked": bool(getattr(cog.ai_service, "region_blocked", False)),
         "keys": keys_out,
         "runtime": runtime,

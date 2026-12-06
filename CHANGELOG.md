@@ -2,6 +2,16 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.3.1] — 2026-12-06 14:59:59
+- **Release**: `v1.3.1 — Sua-loi-http-404-gemini-2-5 (2026-12-06)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.3.0`)
+- **Summary**: Sua loi HTTP 404 Gemini 2.5 bang cach chuyen mac dinh sang gemini-3.5-flash-lite, tu dong bo qua model 404 va sua tra cuu AI Cog tren Web Dashboard
+- **Diff Stat**: `3 files changed, 76 insertions(+), 30 deletions(-)`
+- **Key Files**:
+- ~ `bot.py` (modified)
+- ~ `cogs/ai_chatbot.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+
 ## [v1.3.0] — 2026-12-06 13:10:20
 - **Release**: `v1.3.0 — Dong-bo-legit-2-chieu-full-server (2026-12-06)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.2.0`)
