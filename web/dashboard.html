@@ -253,23 +253,84 @@ function roleSelect(value, opts={}){
   return s;
 }
 
+async function refreshGuildEmojis(){
+  if (!S.gid) return;
+  const r = await api('/guild/' + S.gid + '/emojis?refresh=1');
+  if (S.guild) {
+    S.guild.emojis = r.emojis || [];
+    S.guild.extra_emojis = r.extra_emojis || [];
+  }
+  return r;
+}
+
 function openEmojiPicker(onPick){
   const root=$('#modalroot'); const close=()=>root.replaceChildren();
-  const grid=el('div',{class:'egrid'}); const search=el('input',{type:'text',placeholder:'Tìm emoji...'});
-  const all=[...(S.guild?.emojis||[]), ...(S.guild?.extra_emojis||[])];
-  function draw(){
-    const q=search.value.toLowerCase(); grid.replaceChildren();
-    all.filter(e=>e.name.toLowerCase().includes(q)).slice(0,120).forEach(e=>
-      grid.append(el('button',{type:'button',onclick:()=>{onPick(e.code);close();}},el('img',{src:e.url+'?size=48',alt:e.name}),el('span',{},e.name)))
-    );
-    if(!grid.children.length) grid.append(el('div',{class:'hint'},'Trống'));
+  const grid=el('div',{class:'egrid',style:'max-height:52vh;overflow:auto;padding-right:4px'});
+  const search=el('input',{type:'text',placeholder:'Tìm theo tên emoji...'});
+  const tabsBar=el('div',{class:'tabs',style:'margin:8px 0;padding-bottom:6px'});
+  const countInfo=el('span',{class:'hint mono'});
+  let scope='guild';
+
+  function getLists(){
+    const gList = S.guild?.emojis || [];
+    const xList = S.guild?.extra_emojis || [];
+    return { gList, xList, all: [...gList, ...xList] };
   }
-  search.addEventListener('input',draw);
+
+  function draw(){
+    const { gList, xList, all } = getLists();
+    const q = search.value.trim().toLowerCase();
+    const base =
+      scope === 'guild' ? gList :
+      scope === 'anim' ? gList.filter(e=>e.animated) :
+      scope === 'static' ? gList.filter(e=>!e.animated) :
+      scope === 'extra' ? xList : all;
+    const filtered = q ? base.filter(e=>e.name.toLowerCase().includes(q) || (e.guild||'').toLowerCase().includes(q)) : base;
+
+    tabsBar.replaceChildren(
+      el('button',{class:scope==='guild'?'active':'',type:'button',onclick:()=>{scope='guild';draw();}},`Server này (${gList.length})`),
+      el('button',{class:scope==='anim'?'active':'',type:'button',onclick:()=>{scope='anim';draw();}},`Động GIF (${gList.filter(e=>e.animated).length})`),
+      el('button',{class:scope==='static'?'active':'',type:'button',onclick:()=>{scope='static';draw();}},`Tĩnh (${gList.filter(e=>!e.animated).length})`),
+      el('button',{class:scope==='extra'?'active':'',type:'button',onclick:()=>{scope='extra';draw();}},`Khác & App (${xList.length})`),
+      el('button',{class:scope==='all'?'active':'',type:'button',onclick:()=>{scope='all';draw();}},`Tất cả (${all.length})`)
+    );
+    countInfo.textContent = `Hiển thị ${filtered.length}/${base.length}`;
+
+    grid.replaceChildren();
+    const frag = document.createDocumentFragment();
+    filtered.forEach(e=>{
+      const b = el('button',{type:'button',title:`:${e.name}:${e.guild?' · '+e.guild:''}`,onclick:()=>{onPick(e.code);close();}},
+        el('img',{src:e.url+'?size=48',alt:e.name,loading:'lazy'}),
+        el('span',{},e.name)
+      );
+      frag.append(b);
+    });
+    if(!filtered.length) grid.append(el('div',{class:'hint',style:'grid-column:1/-1;padding:12px 0'},'Không tìm thấy emoji phù hợp.'));
+    else grid.append(frag);
+  }
+
+  search.addEventListener('input', draw);
   const uni=el('input',{type:'text',placeholder:'Unicode hoặc <a:name:id>'});
+  const btnReload = el('button',{class:'btn ghost sm fit',type:'button',onclick:async()=>{
+    btnReload.disabled = true; btnReload.textContent = 'Đang tải...';
+    try {
+      const r = await refreshGuildEmojis();
+      toast(`Đã tải ${(r?.emojis||[]).length} emoji server + ${(r?.extra_emojis||[]).length} khác`);
+      draw();
+    } finally { btnReload.disabled = false; btnReload.textContent = 'Tải lại Discord'; }
+  }},'Tải lại Discord');
+
   root.replaceChildren(el('div',{class:'modalbg',onclick:e=>{if(e.target.classList.contains('modalbg'))close();}},
-    el('div',{class:'modal'},
-      el('div',{class:'row',style:'margin-bottom:10px'},el('b',{},'Emoji'),el('button',{class:'btn ghost sm fit',type:'button',onclick:close},'Đóng')),
-      search, grid,
+    el('div',{class:'modal',style:'width:min(720px,100%)'},
+      el('div',{class:'row',style:'margin-bottom:8px'},
+        el('b',{},'Kho Emoji Full Server'),
+        countInfo,
+        btnReload,
+        el('button',{class:'btn ghost sm fit',type:'button',onclick:close},'Đóng')
+      ),
+      search,
+      tabsBar,
+      grid,
       el('div',{class:'row',style:'margin-top:10px'},
         uni,
         el('button',{class:'btn sm fit',type:'button',onclick:()=>{onPick(uni.value.trim());close();}},'Dùng'),
@@ -287,7 +348,22 @@ function makeEmojiField(initVal, placeholder, onChange){
   const btn = el('button',{class:'emojibtn',type:'button'}, val ? emojiEl(val) : '·');
   btn.onclick = () => openEmojiPicker(code => { val=code||''; inp.value=val; btn.replaceChildren(val?emojiEl(val):'·'); if(onChange)onChange(val); });
   inp.addEventListener('input', () => { val=inp.value; btn.replaceChildren(val?emojiEl(val):'·'); if(onChange)onChange(val); });
-  return { row: el('div',{class:'row'}, btn, inp), get: ()=>inp.value };
+  return { row: el('div',{class:'row'}, btn, inp), get: ()=>inp.value, set: v=>{ val=String(v||''); inp.value=val; btn.replaceChildren(val?emojiEl(val):'·'); } };
+}
+
+function insertAtCursor(field, text){
+  if (!text) return;
+  const start = field.selectionStart ?? field.value.length;
+  const end = field.selectionEnd ?? field.value.length;
+  field.value = field.value.slice(0, start) + text + field.value.slice(end);
+  const pos = start + text.length;
+  try { field.setSelectionRange(pos, pos); } catch(e) {}
+  field.focus();
+  field.dispatchEvent(new Event('input', {bubbles:true}));
+}
+
+function makeEmojiInsertBtn(field, label='+ Emoji'){
+  return el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>openEmojiPicker(code=>{ if(code) insertAtCursor(field, code); })}, label);
 }
 
 /* ---------- NAVIGATION ---------- */
@@ -1357,33 +1433,168 @@ async function renderStorePanel(v){
   ));
 }
 
+function renderTpl(tpl, vars){
+  return String(tpl||'').replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) => (k in vars ? String(vars[k] ?? '') : m));
+}
+
 /* ---------- 5. BILL & LEGIT HUB ---------- */
 async function pgBillsHub(v){
-  let sub = 'bill';
+  let sub = 'legit';
   const nav = el('div',{class:'tabs'});
   const body = el('div');
   async function draw(){
     nav.replaceChildren(
-      el('button',{class:sub==='bill'?'active':'',onclick:()=>{sub='bill';draw();}},'Bill & Emoji'),
-      el('button',{class:sub==='legit'?'active':'',onclick:()=>{sub='legit';draw();}},'Legit')
+      el('button',{class:sub==='legit'?'active':'',onclick:()=>{sub='legit';draw();}},'Legit (Đồng bộ & Lowkey)'),
+      el('button',{class:sub==='bill'?'active':'',onclick:()=>{sub='bill';draw();}},'Đơn hàng / Bill & Emoji'),
+      el('button',{class:sub==='spending'?'active':'',onclick:()=>{sub='spending';draw();}},'Top Chi Tiêu')
     );
     body.replaceChildren(el('div',{class:'hint'},'Đang tải...'));
-    if (sub==='bill'){
+    if (sub==='spending'){
+      if (!S.gid) return body.replaceChildren(el('div',{class:'card'},'Chưa chọn server.'));
+      const d = await api('/guild/' + S.gid + '/spending');
+      const lb = d.leaderboard || [];
+      const mems = d.members || [];
+      const sum = d.summary || {total_members:0, total_spent:0, total_orders:0};
+
+      const selMem = el('select',{});
+      selMem.append(el('option',{value:''},'— Chọn nhanh thành viên trong Server —'));
+      mems.forEach(m => selMem.append(el('option',{value:m.id}, `${m.display_name} (@${m.username})`)));
+      const inUid = el('input',{type:'text',class:'mono',placeholder:'Hoặc dán User ID Discord...'});
+      selMem.onchange = () => { if (selMem.value) inUid.value = selMem.value; };
+      const inAmt = el('input',{type:'number',class:'mono',min:'0',placeholder:'689000'});
+      const inOrd = el('input',{type:'number',class:'mono',min:'1',value:'1'});
+      const chkVip = el('input',{type:'checkbox'}); chkVip.checked = false;
+
+      const bulkTa = el('textarea',{style:'min-height:110px',class:'mono',placeholder:'Mỗi dòng: @tên | số_tiền | số_đơn\nVD:\n@em hoài | 689000 | 23\n@kitti | 455000 | 7'});
+      const chkBulkVip = el('input',{type:'checkbox'}); chkBulkVip.checked = false;
+      const bulkResBox = el('div',{class:'hint mono',style:'margin-top:8px'});
+
+      const tbl = lb.length ? el('table',{},
+        el('thead',{},el('tr',{},el('th',{},'#'),el('th',{},'Thành viên'),el('th',{},'Tổng chi tiêu'),el('th',{},'Số đơn'),el('th',{},''))),
+        el('tbody',{}, ...lb.map(r => el('tr',{},
+          el('td',{class:'mono hint'}, String(r.rank)),
+          el('td',{}, el('b',{}, r.display_name), el('div',{class:'hint mono'}, r.user_id + (r.username ? (' · @'+r.username) : ''))),
+          el('td',{class:'mono'}, fmtVnd(r.total_spent)),
+          el('td',{class:'mono'}, r.orders + ' đơn'),
+          el('td',{style:'white-space:nowrap'},
+            el('button',{class:'btn ghost sm',style:'margin-right:4px',type:'button',onclick:()=>{
+              inUid.value = r.user_id; inAmt.value = String(r.total_spent); inOrd.value = String(r.orders||1);
+              inAmt.focus();
+            }},'Sửa'),
+            el('button',{class:'btn bad sm',type:'button',onclick:async()=>{
+              await api(`/guild/${S.gid}/spending/${r.user_id}`, 'DELETE');
+              toast('Đã xóa khỏi Top'); draw();
+            }},'✕')
+          )
+        )))
+      ) : el('div',{class:'hint'},'Chưa có dữ liệu chi tiêu.');
+
+      body.replaceChildren(
+        el('div',{class:'grid g3',style:'margin-bottom:14px'},
+          el('div',{class:'card'},el('div',{class:'stat'},sum.total_members||0,el('small',{},'Thành viên trong Top'))),
+          el('div',{class:'card'},el('div',{class:'stat'},fmtVnd(sum.total_spent||0),el('small',{},'Tổng chi tiêu'))),
+          el('div',{class:'card'},el('div',{class:'stat'},sum.total_orders||0,el('small',{},'Tổng số đơn')))
+        ),
+        el('div',{class:'grid split'},
+          el('div',{class:'card'},
+            el('h2',{},`Bảng Xếp Hạng Top Chi Tiêu (${lb.length})`),
+            el('div',{class:'tbl-wrap'}, tbl)
+          ),
+          el('div',{},
+            el('div',{class:'card'},
+              el('h2',{},'Đặt / Cập nhật chi tiêu thành viên'),
+              el('label',{},'Chọn thành viên'), selMem,
+              el('label',{},'User ID Discord'), inUid,
+              el('div',{class:'grid g2'},
+                el('div',{},el('label',{},'Tổng chi tiêu (VNĐ)'), inAmt),
+                el('div',{},el('label',{},'Số đơn'), inOrd)
+              ),
+              el('label',{class:'chk'}, chkVip, 'Tự cấp Role VIP tương ứng mức chi tiêu'),
+              el('div',{style:'margin-top:10px'},
+                el('button',{class:'btn',type:'button',onclick:async()=>{
+                  if (!inUid.value.trim()) return toast('Chọn thành viên hoặc nhập User ID', true);
+                  const r = await api('/guild/'+S.gid+'/spending/set','POST',{
+                    user_id: inUid.value.trim(),
+                    amount: parseInt(inAmt.value||'0',10)||0,
+                    orders: parseInt(inOrd.value||'1',10)||1,
+                    upgrade_vip: chkVip.checked
+                  });
+                  toast(`Đã cập nhật: ${fmtVnd(r.total_spent)} (${r.orders} đơn)`);
+                  draw();
+                }},'Lưu vào Top Chi Tiêu')
+              )
+            ),
+            el('div',{class:'card'},
+              el('h2',{},'Khôi phục hàng loạt (Bulk Import)'),
+              el('label',{},'Danh sách (@tên | số_tiền | số_đơn)'), bulkTa,
+              el('label',{class:'chk'}, chkBulkVip, 'Tự cấp Role VIP cho người khớp'),
+              el('div',{style:'margin-top:10px'},
+                el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+                  if (!bulkTa.value.trim()) return toast('Nhập danh sách cần khôi phục', true);
+                  const r = await api('/guild/'+S.gid+'/spending/bulk-import','POST',{raw_text:bulkTa.value, upgrade_vip:chkBulkVip.checked});
+                  toast(`Đã khôi phục ${r.ok_count}/${r.total} thành viên`);
+                  bulkResBox.textContent = r.unmatched?.length ? ('Chưa khớp: ' + r.unmatched.map(x=>x.name).join(', ')) : 'Khớp 100%!';
+                  draw();
+                }},'Khôi phục vào Top')
+              ),
+              bulkResBox
+            )
+          )
+        )
+      );
+    } else if (sub==='bill'){
       const [cfgRes, bRes] = await Promise.all([api('/bill-config'), S.gid?api('/guild/'+S.gid+'/bills'):{bills:[]}]);
       const cfg = cfgRes.config || {};
       const rules = Array.isArray(cfg.product_emojis) ? cfg.product_emojis : [];
-      const fPre=el('input',{type:'text',value:cfg.prefix||'·'});
-      const fPend=el('input',{type:'text',value:cfg.pending_text||'Đang làm'});
-      const fDone=el('input',{type:'text',value:cfg.done_text||'Done'});
+      const pvBox = el('div');
+
+      const fPre=el('input',{type:'text',value:cfg.prefix??'·'});
+      const fPendEm=makeEmojiField(cfg.pending_emoji??'○','Icon Đang làm', ()=>updBillPv());
+      const fPend=el('input',{type:'text',value:cfg.pending_text??'Đang làm'});
+      const fDoneEm=makeEmojiField(cfg.done_emoji??'●','Icon Done', ()=>updBillPv());
+      const fDone=el('input',{type:'text',value:cfg.done_text??'Done'});
+      const fWrap=el('select',{},
+        el('option',{value:'code'},'`Code`'),
+        el('option',{value:'bold'},'**Đậm**'),
+        el('option',{value:'plain'},'Thường')
+      );
+      fWrap.value = cfg.product_wrap || 'code';
+      const fPos=el('select',{},
+        el('option',{value:'before'},'Emoji trước tên SP'),
+        el('option',{value:'after'},'Emoji sau tên SP')
+      );
+      fPos.value = cfg.emoji_position || 'before';
+      const fDefEm=makeEmojiField(cfg.default_product_emoji||'','Emoji mặc định SP', ()=>updBillPv());
+      const fLineTpl=el('textarea',{style:'min-height:56px',placeholder:'{prefix} Bill `{bill_no}` · {customer} · {product} ×`{qty}` · {status}'});
+      fLineTpl.value = cfg.line_template ?? '{prefix} Bill `{bill_no}` · {customer} · {product} ×`{qty}` · {status}';
+
+      function updBillPv(){
+        const sampleEm = fDefEm.get().trim() || (rules[0]?.emoji || '');
+        const prodRaw = fWrap.value==='bold' ? '**Nitro 1T**' : (fWrap.value==='plain' ? 'Nitro 1T' : '`Nitro 1T`');
+        const prod = sampleEm ? (fPos.value==='after' ? `${prodRaw} ${sampleEm}` : `${sampleEm} ${prodRaw}`) : prodRaw;
+        const tpl = fLineTpl.value.trim() || '{prefix} Bill `{bill_no}` · {customer} · {product} ×`{qty}` · {status}';
+        const stPend = [fPendEm.get().trim(), fPend.value.trim()].filter(Boolean).join(' ');
+        const stDone = [fDoneEm.get().trim(), fDone.value.trim()].filter(Boolean).join(' ');
+        const line1 = renderTpl(tpl, {prefix:fPre.value, bill_no:26, customer:'@khach', product:prod, qty:1, status:stPend, status_emoji:fPendEm.get(), status_text:fPend.value});
+        const line2 = renderTpl(tpl, {prefix:fPre.value, bill_no:26, customer:'@khach', product:prod, qty:1, status:stDone, status_emoji:fDoneEm.get(), status_text:fDone.value});
+        const d1 = el('div',{class:'pv',style:'margin-bottom:6px'}); richText(d1, line1);
+        const d2 = el('div',{class:'pv',style:'border-left-color:#23A559'}); richText(d2, line2);
+        pvBox.replaceChildren(d1, d2);
+      }
+      [fPre, fPend, fDone, fWrap, fPos, fLineTpl].forEach(x=>x.addEventListener('input', updBillPv));
+      [fWrap, fPos].forEach(x=>x.addEventListener('change', updBillPv));
+      updBillPv();
+
       const rulesBox = el('div');
       function drawR(){
         rulesBox.replaceChildren(...rules.map((r,i)=>{
-          const kw=el('input',{type:'text',placeholder:'ytb, nitro',value:r.keywords||''}); kw.oninput=()=>r.keywords=kw.value;
-          const eb=makeEmojiField(r.emoji,'Emoji',val=>r.emoji=val);
-          return el('div',{class:'row',style:'margin-bottom:6px'}, kw, eb.row, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{rules.splice(i,1);drawR();}},'✕'));
+          const kw=el('input',{type:'text',placeholder:'ytb, nitro, orb',value:r.keywords||''}); kw.oninput=()=>r.keywords=kw.value;
+          const eb=makeEmojiField(r.emoji,'Emoji',val=>{ r.emoji=val; updBillPv(); });
+          return el('div',{class:'row',style:'margin-bottom:6px'}, kw, eb.row, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{rules.splice(i,1);drawR();updBillPv();}},'✕'));
         }));
       }
       drawR();
+
       const recent = (bRes.bills||[]).map(b=>{
         const pick=el('button',{class:'emojibtn',type:'button'}, b.active_emoji?emojiEl(b.active_emoji):'+');
         pick.onclick=()=>openEmojiPicker(async code=>{
@@ -1396,48 +1607,282 @@ async function pgBillsHub(v){
           pick
         );
       });
+
       body.replaceChildren(el('div',{class:'grid split'},
-        el('div',{class:'card'},
-          el('h2',{},'Định dạng Bill'),
-          el('div',{class:'grid g3'}, el('div',{},el('label',{},'Prefix'),fPre), el('div',{},el('label',{},'Đang làm'),fPend), el('div',{},el('label',{},'Done'),fDone)),
-          el('h2',{style:'margin-top:14px'},'Emoji theo từ khóa', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{rules.push({keywords:'',emoji:''});drawR();}},'+ Thêm')),
-          rulesBox,
-          el('div',{class:'row',style:'margin-top:12px'},
-            el('button',{class:'btn',type:'button',onclick:async()=>{
-              await api('/bill-config','PUT',{...cfg, prefix:fPre.value, pending_text:fPend.value, done_text:fDone.value, product_emojis:rules.filter(x=>x.keywords&&x.emoji)});
-              toast('Đã lưu Bill');
-            }},'Lưu'),
-            el('button',{class:'btn ghost',type:'button',onclick:async()=>{
-              const r=await api('/guild/'+S.gid+'/bills/refresh','POST',{limit:25});
-              toast(`Đã làm mới ${r.updated}/${r.total} bill`);
-            }},'Refresh 25 Bill')
+        el('div',{},
+          el('div',{class:'card'},
+            el('h2',{},'Định dạng Đơn hàng / Bill (Lowkey & Text tự do)', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{
+              fPre.value='·'; fPendEm.set('○'); fPend.value='Đang làm'; fDoneEm.set('●'); fDone.value='Done';
+              fLineTpl.value='{prefix} Bill `{bill_no}` · {customer} · {product} ×`{qty}` · {status}';
+              updBillPv();
+            }},'Preset Lowkey')),
+            el('div',{class:'row'},
+              el('label',{style:'margin:0'},'Template dòng Bill tự do (Biến: {prefix} {bill_no} {customer} {product} {qty} {status})'),
+              makeEmojiInsertBtn(fLineTpl)
+            ),
+            fLineTpl,
+            el('div',{class:'grid g3'},
+              el('div',{},el('label',{},'Prefix'),fPre),
+              el('div',{},el('label',{},'Kiểu bọc tên SP'),fWrap),
+              el('div',{},el('label',{},'Vị trí Emoji'),fPos)
+            ),
+            el('div',{class:'grid g2'},
+              el('div',{},el('label',{},'Icon Đang làm'),fPendEm.row),
+              el('div',{},el('label',{},'Chữ Đang làm'),fPend)
+            ),
+            el('div',{class:'grid g2'},
+              el('div',{},el('label',{},'Icon Done'),fDoneEm.row),
+              el('div',{},el('label',{},'Chữ Done'),fDone)
+            ),
+            el('label',{},'Emoji mặc định khi SP chưa có rule'), fDefEm.row,
+            el('h2',{style:'margin-top:14px'},'Emoji tự động theo từ khóa sản phẩm', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{rules.push({keywords:'',emoji:''});drawR();}},'+ Thêm')),
+            rulesBox,
+            el('div',{class:'row',style:'margin-top:12px'},
+              el('button',{class:'btn',type:'button',onclick:async()=>{
+                await api('/bill-config','PUT',{
+                  ...cfg,
+                  prefix:fPre.value,
+                  pending_emoji:fPendEm.get(), pending_text:fPend.value,
+                  done_emoji:fDoneEm.get(), done_text:fDone.value,
+                  product_wrap:fWrap.value, emoji_position:fPos.value,
+                  default_product_emoji:fDefEm.get(),
+                  line_template:fLineTpl.value.trim(),
+                  product_emojis:rules.filter(x=>x.keywords&&x.emoji)
+                });
+                toast('Đã lưu mẫu Bill');
+              }},'Lưu mẫu Bill'),
+              el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+                const r=await api('/guild/'+S.gid+'/bills/refresh','POST',{limit:25});
+                toast(`Đã làm mới ${r.updated}/${r.total} bill`);
+              }},'Refresh 25 Bill')
+            )
           )
         ),
-        el('div',{class:'card'}, el('h2',{},'20 Bill gần nhất'), recent.length?recent:el('div',{class:'hint'},'Chưa có bill.'))
-      ));
-    } else {
-      const res = await api('/legit-config'); const c = res.config || {};
-      const fBtn=el('input',{type:'text',value:c.button_label||'Gửi Legit'});
-      const fEm=makeEmojiField(c.button_emoji,'');
-      const fTi=el('input',{type:'text',value:c.embed_title||'Legit'});
-      const fStar=makeEmojiField(c.star_emoji||'★','');
-      const fCol=el('input',{type:'color',value:c.embed_color||'#1E1F22'});
-      const ch=chanSelect(S.guild?.settings?.legit_channel_id||'0');
-      async function save(){
-        await api('/legit-config','PUT',{...c, button_label:fBtn.value, button_emoji:fEm.get(), embed_title:fTi.value, star_emoji:fStar.get()||'★', embed_color:fCol.value, review_color:fCol.value});
-        if(ch.value!=='0') await api('/guild/'+S.gid+'/settings','POST',{legit_channel_id:ch.value});
-        toast('Đã lưu Legit');
-      }
-      body.replaceChildren(el('div',{class:'card'},
-        el('h2',{},'Cấu hình Legit'),
-        el('div',{class:'grid g2'}, el('div',{},el('label',{},'Tên nút'),fBtn), el('div',{},el('label',{},'Emoji nút'),fEm.row)),
-        el('div',{class:'grid g3'}, el('div',{},el('label',{},'Tiêu đề'),fTi), el('div',{},el('label',{},'Icon sao'),fStar.row), el('div',{},el('label',{},'Màu'),fCol)),
-        el('label',{},'Kênh Legit'), ch,
-        el('div',{class:'row',style:'margin-top:12px'},
-          el('button',{class:'btn',type:'button',onclick:save},'Lưu'),
-          el('button',{class:'btn ghost',type:'button',onclick:async()=>{ if(ch.value==='0')return toast('Chọn kênh',true); await save(); await api('/legit/send-test','POST',{guild_id:S.gid,channel_id:ch.value}); toast('Đã gửi test'); }},'Gửi thử')
+        el('div',{},
+          el('div',{class:'card'}, el('h2',{},'Preview Dòng Bill (Đang làm / Done)'), pvBox),
+          el('div',{class:'card'}, el('h2',{},'20 Bill gần nhất'), recent.length?recent:el('div',{class:'hint'},'Chưa có bill.'))
         )
       ));
+    } else {
+      const [res, stRes] = await Promise.all([
+        api('/legit-config'),
+        S.gid ? api('/guild/'+S.gid+'/legit-status').catch(()=>({})) : {}
+      ]);
+      const c = res.config || {};
+      const curLegit = stRes.total_legits ?? 0;
+
+      // Đồng bộ số Legit 2 chiều
+      const ch = chanSelect(stRes.legit_channel_id || S.guild?.settings?.legit_channel_id || '0');
+      const inCount = el('input',{type:'number',class:'mono',min:'0',value:String(curLegit)});
+
+      // Mẫu Bài Đăng Legit (Review)
+      const fRevEm = makeEmojiField(c.review_title_emoji||'', 'Trống = siêu gọn', ()=>updLegitPv());
+      const fRevTitle = el('input',{type:'text',placeholder:'Để trống = không tiêu đề',value:c.review_title||''});
+      const fRevTpl = el('textarea',{style:'min-height:84px',placeholder:'{customer} · {product}\n{stars} ({star_count}/5)\n> {comment}'});
+      fRevTpl.value = c.review_template ?? '{customer} · {product}\n{stars} ({star_count}/5)\n> {comment}';
+      const fRevFooter = el('input',{type:'text',placeholder:'Legit #{legit_no}',value:c.review_footer ?? 'Legit #{legit_no}'});
+      const fRevBanner = el('input',{type:'text',placeholder:'https://... (tùy chọn)',value:c.review_banner_url||''});
+      const fRevCol = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(c.review_color||'')?c.review_color:'#1E1F22'});
+      const fStar = makeEmojiField(c.star_emoji ?? '★', '★ hoặc Custom Emoji', ()=>updLegitPv());
+      const chkSyncTag = el('input',{type:'checkbox'}); chkSyncTag.checked = c.sync_footer_tag !== false;
+
+      // Biểu Mẫu Yêu Cầu Legit (.lg)
+      const fReqEm = makeEmojiField(c.embed_title_emoji||'', 'Trống = gọn', ()=>updLegitPv());
+      const fReqTitle = el('input',{type:'text',value:c.embed_title??'Legit'});
+      const fReqTpl = el('textarea',{style:'min-height:60px',placeholder:'{customer} → {staff} · {product} · {stars}'});
+      fReqTpl.value = c.request_template ?? '{customer} → {staff} · {product} · {stars}';
+      const fReqCol = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(c.embed_color||'')?c.embed_color:'#1E1F22'});
+      const fBtn = el('input',{type:'text',value:c.button_label||'Gửi Legit'});
+      const fBtnEm = makeEmojiField(c.button_emoji||'', 'Trống = không emoji', ()=>updLegitPv());
+      const fBtnStyle = el('select',{},
+        el('option',{value:'secondary'},'Xám Lowkey (Secondary)'),
+        el('option',{value:'primary'},'Xanh Discord (Primary)'),
+        el('option',{value:'success'},'Xanh lá (Success)'),
+        el('option',{value:'danger'},'Đỏ (Danger)')
+      );
+      fBtnStyle.value = c.button_style || 'secondary';
+      const fModalTitle = el('input',{type:'text',value:c.modal_title||'Đánh giá (Legit)'});
+      const fPhNote = el('input',{type:'text',value:c.placeholder_note||'Nhận xét ngắn...'});
+
+      const pvReqBox = el('div');
+      const pvRevBox = el('div');
+
+      function collectLegit(){
+        return {
+          ...c,
+          button_label: fBtn.value.trim() || 'Gửi Legit',
+          button_emoji: fBtnEm.get().trim(),
+          button_style: fBtnStyle.value,
+          embed_title_emoji: fReqEm.get().trim(),
+          embed_title: fReqTitle.value.trim(),
+          embed_color: fReqCol.value,
+          request_template: fReqTpl.value.trim(),
+          star_emoji: fStar.get().trim() || '★',
+          modal_title: fModalTitle.value.trim() || 'Đánh giá (Legit)',
+          placeholder_note: fPhNote.value.trim(),
+          review_title_emoji: fRevEm.get().trim(),
+          review_title: fRevTitle.value.trim(),
+          review_template: fRevTpl.value.trim(),
+          review_footer: fRevFooter.value.trim(),
+          review_color: fRevCol.value,
+          review_banner_url: fRevBanner.value.trim(),
+          sync_footer_tag: chkSyncTag.checked
+        };
+      }
+
+      function updLegitPv(){
+        const cfg = collectLegit();
+        const starStr = (cfg.star_emoji || '★').repeat(5);
+        const sampleNo = (parseInt(inCount.value||'0',10)||0) + 1;
+        const vars = {
+          customer:'@khach', staff:'@admin', product:'`Nitro 1T`',
+          stars:starStr, star_count:5, star_emoji:cfg.star_emoji||'★',
+          comment:'Nhanh gọn, uy tín.', comment_quote:'> Nhanh gọn, uy tín.',
+          legit_no:sampleNo, bill_no:26, order_id:26, time:'12:15 06/12/2026'
+        };
+        // Preview 1: Review card
+        const revCard = el('div',{class:'pv',style:'border-left-color:'+cfg.review_color});
+        const revHead = [cfg.review_title_emoji, renderTpl(cfg.review_title, vars)].filter(Boolean).join(' ').trim();
+        if (revHead){ const t=el('div',{class:'t'}); richText(t, revHead); revCard.append(t); }
+        const revD = el('div',{class:'d'}); richText(revD, renderTpl(cfg.review_template||'{customer} · {product}\n{stars} ({star_count}/5)\n> {comment}', vars));
+        revCard.append(revD);
+        if (cfg.review_banner_url && cfg.review_banner_url.startsWith('http')) revCard.append(el('img',{class:'big',src:cfg.review_banner_url}));
+        let ft = renderTpl(cfg.review_footer, vars).trim();
+        if (cfg.sync_footer_tag && !new RegExp('Legit\\s*#\\s*'+sampleNo,'i').test(revHead+' '+revD.textContent+' '+ft)){
+          ft = (ft ? ft + ' · ' : '') + 'Legit #' + sampleNo;
+        }
+        if (ft) revCard.append(el('div',{class:'f'}, ft));
+        pvRevBox.replaceChildren(revCard);
+
+        // Preview 2: Request card
+        const reqCard = el('div',{class:'pv',style:'border-left-color:'+cfg.embed_color});
+        const reqHead = [cfg.embed_title_emoji, renderTpl(cfg.embed_title, vars)].filter(Boolean).join(' ').trim();
+        if (reqHead){ const t=el('div',{class:'t'}); richText(t, reqHead); reqCard.append(t); }
+        const reqD = el('div',{class:'d'}); richText(reqD, renderTpl(cfg.request_template||'{customer} → {staff} · {product} · {stars}', vars));
+        reqCard.append(reqD);
+        reqCard.append(el('div',{class:'f'}, '#26 · [OID:26]'));
+        const btnMock = el('span',{class:'d-btn '+(cfg.button_style==='secondary'?'':cfg.button_style)},
+          cfg.button_emoji ? emojiEl(cfg.button_emoji) : false,
+          cfg.button_label
+        );
+        pvReqBox.replaceChildren(reqCard, el('div',{class:'pv-btns'}, btnMock));
+      }
+      [inCount, fRevTitle, fRevTpl, fRevFooter, fRevBanner, fRevCol, chkSyncTag, fReqTitle, fReqTpl, fReqCol, fBtn, fBtnStyle].forEach(x=>x.addEventListener('input', updLegitPv));
+      [fBtnStyle, chkSyncTag].forEach(x=>x.addEventListener('change', updLegitPv));
+      updLegitPv();
+
+      async function save(){
+        await api('/legit-config','PUT', collectLegit());
+        if (ch.value !== '0') await api('/guild/'+S.gid+'/settings','POST',{legit_channel_id:ch.value});
+        toast('Đã lưu giao diện Legit');
+      }
+
+      body.replaceChildren(
+        el('div',{class:'grid split'},
+          el('div',{},
+            el('div',{class:'card'},
+              el('h2',{},'Đồng bộ Bộ Đếm Legit (2 chiều với Hwight-ORB)', el('span',{class:'pill ok'}, '#' + curLegit)),
+              el('div',{class:'hint mono',style:'margin-bottom:8px'},
+                'Kênh hiện tại: ' + (stRes.channel_name || 'Chưa chọn') + (stRes.channel_number != null ? (' (số kênh: #' + stRes.channel_number + ')') : '')
+              ),
+              el('label',{},'Kênh Legit'), ch,
+              el('label',{},'Tổng Legit hiện tại (hỗ trợ cả tăng lẫn giảm)'),
+              el('div',{class:'row'},
+                inCount,
+                el('button',{class:'btn sm fit',type:'button',onclick:async()=>{
+                  if (ch.value !== '0') await api('/guild/'+S.gid+'/settings','POST',{legit_channel_id:ch.value});
+                  const r = await api('/guild/'+S.gid+'/legit-sync','POST',{mode:'set', total:parseInt(inCount.value||'0',10)||0, rename_channel:true});
+                  toast('Đã đặt Legit #' + r.total_legits); draw();
+                }},'Đặt số & Cập nhật kênh'),
+                el('button',{class:'btn ghost sm fit',type:'button',onclick:async()=>{
+                  if (ch.value !== '0') await api('/guild/'+S.gid+'/settings','POST',{legit_channel_id:ch.value});
+                  const r = await api('/guild/'+S.gid+'/legit-sync','POST',{mode:'sync', rename_channel:true});
+                  toast(`Đã đồng bộ: #${r.total_legits} (kênh: ${r.observed_channel??'-'} · tin nhắn: ${r.observed_messages??0})`);
+                  draw();
+                }},'Đồng bộ từ kênh')
+              )
+            ),
+            el('div',{class:'card'},
+              el('h2',{},'Mẫu Bài Đăng Legit (Basic Lowkey · Tự do Text & Emoji)', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{
+                fRevEm.set(''); fRevTitle.value=''; fStar.set('★'); fRevCol.value='#1E1F22';
+                fRevTpl.value='{customer} · {product}\n{stars} ({star_count}/5)\n> {comment}';
+                fRevFooter.value='Legit #{legit_no}'; fRevBanner.value=''; chkSyncTag.checked=true;
+                fReqEm.set(''); fReqTitle.value='Legit'; fReqCol.value='#1E1F22';
+                fReqTpl.value='{customer} → {staff} · {product} · {stars}';
+                fBtn.value='Gửi Legit'; fBtnEm.set(''); fBtnStyle.value='secondary';
+                updLegitPv(); toast('Đã áp dụng Preset Basic Lowkey (bấm Lưu)');
+              }},'Preset Basic Lowkey')),
+              el('div',{class:'grid g2'},
+                el('div',{},el('label',{},'Icon Tiêu đề bài đăng'), fRevEm.row),
+                el('div',{},el('label',{},'Tiêu đề bài đăng (trống = siêu gọn)'), fRevTitle)
+              ),
+              el('div',{class:'row',style:'margin-top:8px'},
+                el('label',{style:'margin:0'},'Nội dung bài Legit tự do ({customer} {staff} {product} {stars} {star_count} {comment} {legit_no} {bill_no} {time})'),
+                makeEmojiInsertBtn(fRevTpl)
+              ),
+              fRevTpl,
+              el('div',{class:'grid g3'},
+                el('div',{},el('label',{},'Icon Sao'), fStar.row),
+                el('div',{},el('label',{},'Màu bài Legit'), fRevCol),
+                el('div',{},el('label',{},'Footer'), fRevFooter)
+              ),
+              el('label',{},'Banner URL (tùy chọn)'), fRevBanner,
+              el('label',{class:'chk'}, chkSyncTag, 'Tự gắn thẻ "Legit #{legit_no}" ở footer để đồng bộ 2 chiều với Hwight-ORB')
+            ),
+            el('div',{class:'card'},
+              el('h2',{},'Biểu Mẫu Yêu Cầu Legit (.lg & Nút bấm)'),
+              el('div',{class:'grid g2'},
+                el('div',{},el('label',{},'Icon Tiêu đề yêu cầu'), fReqEm.row),
+                el('div',{},el('label',{},'Tiêu đề yêu cầu'), fReqTitle)
+              ),
+              el('div',{class:'row',style:'margin-top:8px'},
+                el('label',{style:'margin:0'},'Template yêu cầu tự do ({customer} {staff} {product} {stars} {bill_no})'),
+                makeEmojiInsertBtn(fReqTpl)
+              ),
+              fReqTpl,
+              el('div',{class:'grid g3'},
+                el('div',{},el('label',{},'Tên nút'), fBtn),
+                el('div',{},el('label',{},'Icon nút'), fBtnEm.row),
+                el('div',{},el('label',{},'Kiểu nút'), fBtnStyle)
+              ),
+              el('div',{class:'grid g3'},
+                el('div',{},el('label',{},'Màu biểu mẫu'), fReqCol),
+                el('div',{},el('label',{},'Tiêu đề Modal'), fModalTitle),
+                el('div',{},el('label',{},'Placeholder nhận xét'), fPhNote)
+              ),
+              el('div',{style:'margin-top:12px'},
+                el('button',{class:'btn',type:'button',onclick:save},'Lưu toàn bộ cấu hình Legit')
+              )
+            )
+          ),
+          el('div',{},
+            el('div',{class:'card'},
+              el('h2',{},'Live Preview — Bài Đăng Kênh Legit'),
+              pvRevBox,
+              el('div',{style:'margin-top:8px'},
+                el('button',{class:'btn ghost sm',type:'button',onclick:async()=>{
+                  if (ch.value === '0') return toast('Chọn kênh Legit trước', true);
+                  await save();
+                  await api('/legit/send-test','POST',{guild_id:S.gid, channel_id:ch.value, kind:'review'});
+                  toast('Đã gửi thử bài Legit');
+                }},'Gửi thử Bài Legit vào kênh')
+              )
+            ),
+            el('div',{class:'card'},
+              el('h2',{},'Live Preview — Biểu Mẫu .lg'),
+              pvReqBox,
+              el('div',{style:'margin-top:8px'},
+                el('button',{class:'btn ghost sm',type:'button',onclick:async()=>{
+                  if (ch.value === '0') return toast('Chọn kênh trước', true);
+                  await save();
+                  await api('/legit/send-test','POST',{guild_id:S.gid, channel_id:ch.value, kind:'request'});
+                  toast('Đã gửi thử Biểu mẫu');
+                }},'Gửi thử Biểu mẫu .lg')
+              )
+            )
+          )
+        )
+      );
     }
   }
   v.replaceChildren(nav, body);
@@ -1471,21 +1916,164 @@ async function pgChannelsHub(v){
         el('button',{class:'btn',type:'button',onclick:async()=>{ const b={}; defs.forEach(([k])=>b[k]=sels[k].value); const j=await api('/guild/'+S.gid+'/settings','POST',b); S.guild.settings=j.settings; toast('Đã lưu'); }},'Lưu')
       ));
     } else if (sub==='giveaway'){
-      const res = await api('/giveaway-config'); const c = res.config || {};
+      const res = await api('/giveaway-config');
+      const c = res.config || {};
+      const em = c.emojis || {};
+      const tx = c.texts || {};
+
+      // Quick Launch
       const ch = chanSelect('0');
       const pIn = el('input',{type:'text',placeholder:'Nitro 1 tháng'});
       const dIn = el('input',{type:'text',class:'mono',value:'1h'});
       const wIn = el('input',{type:'number',class:'mono',value:'1'});
-      body.replaceChildren(el('div',{class:'card'},
-        el('h2',{},'Tạo Giveaway nhanh'),
-        el('label',{},'Kênh'), ch,
-        el('label',{},'Phần thưởng'), pIn,
-        el('div',{class:'grid g2'}, el('div',{},el('label',{},'Thời gian (10m, 1h, 1d)'),dIn), el('div',{},el('label',{},'Số giải'),wIn)),
-        el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
-          if(ch.value==='0'||!pIn.value.trim()) return toast('Nhập đủ kênh & giải',true);
-          await api('/giveaway/start','POST',{guild_id:S.gid,channel_id:ch.value,prize:pIn.value.trim(),duration:dIn.value.trim(),winners_count:parseInt(wIn.value||'1',10)});
-          toast('Đã đăng Giveaway');
-        }},'Đăng Giveaway'))
+
+      // Lowkey Studio Config
+      const pvBox = el('div');
+      let pvEnded = false;
+      const fHeadEm = makeEmojiField(em.header||'', 'Trống = gọn', ()=>updGwPv());
+      const fTitle = el('input',{type:'text',value:tx.title||'Giveaway'});
+      const fEndTitle = el('input',{type:'text',value:tx.ended_title||'Giveaway · Kết thúc'});
+      const fFont = el('select',{},
+        el('option',{value:'normal'},'Bình thường (Lowkey)'),
+        el('option',{value:'bold_sans'},'Đậm Sans (𝗔𝗕𝗖)'),
+        el('option',{value:'small_caps'},'Small Caps (ᴀʙᴄ)'),
+        el('option',{value:'monospace'},'Monospace (𝚊𝚋𝚌)')
+      );
+      fFont.value = c.font_style || 'normal';
+      const fCol = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(c.color||'')?c.color:'#1E1F22'});
+      const fEndCol = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(c.ended_color||'')?c.ended_color:'#23A559'});
+      const fBtnLbl = el('input',{type:'text',value:tx.button_label||'Tham gia'});
+      const fBtnEm = makeEmojiField(em.button||'', 'Trống = không emoji', ()=>updGwPv());
+      const fBtnStyle = el('select',{},
+        el('option',{value:'secondary'},'Xám Lowkey (Secondary)'),
+        el('option',{value:'primary'},'Xanh Discord (Primary)'),
+        el('option',{value:'success'},'Xanh lá (Success)'),
+        el('option',{value:'danger'},'Đỏ (Danger)')
+      );
+      fBtnStyle.value = c.button_style || 'secondary';
+      const fBodyTpl = el('textarea',{style:'min-height:76px',placeholder:'**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`'});
+      fBodyTpl.value = tx.body_template ?? '**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`';
+      const fEndTpl = el('textarea',{style:'min-height:66px',placeholder:'**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`'});
+      fEndTpl.value = tx.ended_template ?? '**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`';
+      const fClaim = el('input',{type:'text',value:tx.claim_note??'Mở ticket để nhận giải.'});
+      const fBanner = el('input',{type:'text',placeholder:'https://... (tùy chọn)',value:tx.banner_url||''});
+      const fFooter = el('input',{type:'text',placeholder:'Footer ngắn (trống = gọn)',value:tx.footer||''});
+
+      function collectGw(){
+        return {
+          ...c,
+          font_style: fFont.value,
+          color: fCol.value,
+          ended_color: fEndCol.value,
+          button_style: fBtnStyle.value,
+          emojis: { ...em, header: fHeadEm.get().trim(), button: fBtnEm.get().trim() },
+          texts: {
+            ...tx,
+            title: fTitle.value.trim() || 'Giveaway',
+            ended_title: fEndTitle.value.trim() || 'Giveaway · Kết thúc',
+            button_label: fBtnLbl.value.trim() || 'Tham gia',
+            body_template: fBodyTpl.value.trim(),
+            ended_template: fEndTpl.value.trim(),
+            claim_note: fClaim.value.trim(),
+            banner_url: fBanner.value.trim(),
+            footer: fFooter.value.trim()
+          }
+        };
+      }
+
+      function updGwPv(){
+        const cfg = collectGw();
+        const vars = {
+          prize: pIn.value.trim() || 'Nitro 1 tháng',
+          winners: parseInt(wIn.value||'1',10)||1,
+          host: '@admin',
+          end_time: 'trong 1 giờ nữa',
+          end_date: '06/12/2026',
+          entries: 24,
+          winner_mentions: '@winner',
+          claim_note: cfg.texts.claim_note
+        };
+        const card = el('div',{class:'pv',style:'border-left-color:'+(pvEnded?cfg.ended_color:cfg.color)});
+        const head = [cfg.emojis.header, pvEnded?cfg.texts.ended_title:cfg.texts.title].filter(Boolean).join(' ').trim();
+        if (head){ const t=el('div',{class:'t'}); richText(t, head); card.append(t); }
+        const dEl = el('div',{class:'d'});
+        let bodyTxt = renderTpl(pvEnded ? cfg.texts.ended_template : cfg.texts.body_template, vars);
+        if (pvEnded && cfg.texts.claim_note && !cfg.texts.ended_template.includes('{claim_note}')) bodyTxt += '\n' + cfg.texts.claim_note;
+        richText(dEl, bodyTxt);
+        card.append(dEl);
+        if (cfg.texts.banner_url && cfg.texts.banner_url.startsWith('http')) card.append(el('img',{class:'big',src:cfg.texts.banner_url}));
+        if (cfg.texts.footer) card.append(el('div',{class:'f'}, cfg.texts.footer));
+        const btnMock = el('span',{class:'d-btn '+(cfg.button_style==='secondary'?'':cfg.button_style)},
+          cfg.emojis.button ? emojiEl(cfg.emojis.button) : false,
+          cfg.texts.button_label
+        );
+        pvBox.replaceChildren(
+          el('div',{class:'tabs',style:'margin-bottom:8px;padding-bottom:6px'},
+            el('button',{class:!pvEnded?'active':'',type:'button',onclick:()=>{pvEnded=false;updGwPv();}},'Đang chạy'),
+            el('button',{class:pvEnded?'active':'',type:'button',onclick:()=>{pvEnded=true;updGwPv();}},'Kết thúc')
+          ),
+          card,
+          !pvEnded ? el('div',{class:'pv-btns'}, btnMock) : false
+        );
+      }
+      [pIn, wIn, fTitle, fEndTitle, fFont, fCol, fEndCol, fBtnLbl, fBtnStyle, fBodyTpl, fEndTpl, fClaim, fBanner, fFooter].forEach(x=>x.addEventListener('input', updGwPv));
+      [fFont, fBtnStyle].forEach(x=>x.addEventListener('change', updGwPv));
+      updGwPv();
+
+      body.replaceChildren(el('div',{class:'grid split'},
+        el('div',{},
+          el('div',{class:'card'},
+            el('h2',{},'Tạo Giveaway nhanh'),
+            el('label',{},'Kênh'), ch,
+            el('div',{class:'row',style:'margin-top:8px'}, el('label',{style:'margin:0'},'Phần thưởng (hỗ trợ Emoji Server)'), makeEmojiInsertBtn(pIn)),
+            pIn,
+            el('div',{class:'grid g2'}, el('div',{},el('label',{},'Thời gian (10m, 1h, 1d)'),dIn), el('div',{},el('label',{},'Số giải'),wIn)),
+            el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
+              if(ch.value==='0'||!pIn.value.trim()) return toast('Nhập đủ kênh & giải',true);
+              await api('/giveaway-config','PUT', collectGw());
+              await api('/giveaway/start','POST',{guild_id:S.gid,channel_id:ch.value,prize:pIn.value.trim(),duration:dIn.value.trim(),winners_count:parseInt(wIn.value||'1',10)});
+              toast('Đã đăng Giveaway');
+            }},'Đăng Giveaway'))
+          ),
+          el('div',{class:'card'},
+            el('h2',{},'Giao diện Giveaway (Basic Lowkey · Tự do Text & Emoji)'),
+            el('div',{class:'grid g3'},
+              el('div',{},el('label',{},'Icon Tiêu đề'), fHeadEm.row),
+              el('div',{},el('label',{},'Tiêu đề đang chạy'), fTitle),
+              el('div',{},el('label',{},'Tiêu đề kết thúc'), fEndTitle)
+            ),
+            el('div',{class:'grid g3'},
+              el('div',{},el('label',{},'Icon nút'), fBtnEm.row),
+              el('div',{},el('label',{},'Tên nút'), fBtnLbl),
+              el('div',{},el('label',{},'Kiểu nút'), fBtnStyle)
+            ),
+            el('div',{class:'grid g3'},
+              el('div',{},el('label',{},'Kiểu Font'), fFont),
+              el('div',{},el('label',{},'Màu đang chạy'), fCol),
+              el('div',{},el('label',{},'Màu kết thúc'), fEndCol)
+            ),
+            el('div',{class:'row',style:'margin-top:8px'},
+              el('label',{style:'margin:0'},'Template đang chạy ({prize} {winners} {host} {end_time} {entries})'),
+              makeEmojiInsertBtn(fBodyTpl)
+            ),
+            fBodyTpl,
+            el('div',{class:'row',style:'margin-top:8px'},
+              el('label',{style:'margin:0'},'Template kết thúc ({prize} {winner_mentions} {entries} {claim_note})'),
+              makeEmojiInsertBtn(fEndTpl)
+            ),
+            fEndTpl,
+            el('div',{class:'grid g3'},
+              el('div',{},el('label',{},'Ghi chú nhận giải'), fClaim),
+              el('div',{},el('label',{},'Banner URL'), fBanner),
+              el('div',{},el('label',{},'Footer'), fFooter)
+            ),
+            el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
+              await api('/giveaway-config','PUT', collectGw());
+              toast('Đã lưu giao diện Giveaway');
+            }},'Lưu giao diện Giveaway'))
+          )
+        ),
+        el('div',{}, el('div',{class:'card'}, el('h2',{},'Live Preview — Giveaway'), pvBox))
       ));
     } else if (sub==='words'){
       const r = await api('/words'); const items = r.words || [];

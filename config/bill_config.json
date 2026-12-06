@@ -8,6 +8,7 @@
   "pending_text": "Đang làm",
   "done_emoji": "●",
   "done_text": "Done",
+  "line_template": "{prefix} Bill `{bill_no}` · {customer} · {product} ×`{qty}` · {status}",
   "product_wrap": "code",
   "emoji_position": "before",
   "default_product_emoji": "",

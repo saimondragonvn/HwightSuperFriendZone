@@ -2,6 +2,20 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.3.0] — 2026-12-06 13:10:20
+- **Release**: `v1.3.0 — Dong-bo-legit-2-chieu-full-server (2026-12-06)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.2.0`)
+- **Summary**: Dong bo Legit 2 chieu, Full Server Emoji, giao dien Lowkey tu do cho Legit/Bill/Giveaway va khoi phuc Top Chi Tieu 18 thanh vien
+- **Diff Stat**: `7 files changed, 1730 insertions(+), 363 deletions(-)`
+- **Key Files**:
+- ~ `bot.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `config/bill_config.json` (modified)
+- ~ `config/giveaway_config.json` (modified)
+- ~ `config/legit_config.json` (modified)
+- ~ `core_services.py` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.2.0] — 2026-12-06 11:54:28
 - **Release**: `v1.2.0 — Them-he-thong-tich-luy-donate-10p (2026-12-06)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.1.0`)

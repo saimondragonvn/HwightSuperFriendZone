@@ -5,11 +5,17 @@
   "embed_title_emoji": "",
   "embed_title": "Legit",
   "embed_color": "#1E1F22",
+  "request_template": "{customer} → {staff} · {product} · {stars}",
+  "request_footer": "#{bill_no} · [OID:{order_id}]",
   "star_emoji": "★",
   "modal_title": "Đánh giá (Legit)",
   "star_default": "5",
   "placeholder_note": "Nhận xét ngắn...",
   "review_title_emoji": "",
-  "review_title": "Legit",
-  "review_color": "#1E1F22"
+  "review_title": "",
+  "review_template": "{customer} · {product}\n{stars} ({star_count}/5)\n> {comment}",
+  "review_footer": "Legit #{legit_no}",
+  "review_color": "#1E1F22",
+  "review_banner_url": "",
+  "sync_footer_tag": true
 }

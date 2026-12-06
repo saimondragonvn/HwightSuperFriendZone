@@ -26,6 +26,7 @@ import asyncio
 import operator
 import base64
 import hashlib
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict, deque
 from urllib.parse import quote
@@ -987,6 +988,15 @@ bot.mk_helpers = {
     "get_recent_bills_for_guild": lambda guild, limit=20: get_recent_bills_for_guild(guild, limit),
     "OrderLegitRequestView": lambda cfg=None, guild=None: OrderLegitRequestView(cfg, guild),
     "build_lg_request_embed": lambda guild, order_id, bill_no, customer_id, staff_id, item_name, selected_stars=5: build_lg_request_embed(guild, order_id, bill_no, customer_id, staff_id, item_name, selected_stars),
+    "build_customer_review_embed": lambda *args, **kwargs: build_customer_review_embed(*args, **kwargs),
+    "get_total_legit_count": lambda guild_id: get_total_legit_count(guild_id),
+    "set_total_legit_count": lambda guild_id, target_total: set_total_legit_count(guild_id, target_total),
+    "sync_observed_legit_count": lambda guild, legit_channel=None: sync_observed_legit_count(guild, legit_channel),
+    "update_legit_channel_counter": lambda guild, legit_channel=None, force=False: update_legit_channel_counter(guild, legit_channel, force=force),
+    "parse_trailing_legit_number": lambda name: parse_trailing_legit_number(name),
+    "get_guild_spending_leaderboard": lambda guild: get_guild_spending_leaderboard(guild),
+    "set_user_spending_exact": lambda guild_id, user_id, total_spent, orders_count=1, staff_id=0, item_label="Khôi phục Top Chi Tiêu": set_user_spending_exact(guild_id, user_id, total_spent, orders_count, staff_id, item_label),
+    "bulk_restore_spending": lambda guild, entries, staff_id=0, upgrade_vip=False: bulk_restore_spending(guild, entries, staff_id=staff_id, upgrade_vip=upgrade_vip),
 }
 
 
@@ -3037,23 +3047,42 @@ def save_ticket_panel_config(cfg: dict):
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
 
+def _render_safe_template(template: str, variables: Dict[str, Any]) -> str:
+    """Thay thế biến {key} an toàn trong template tự do (không lỗi KeyError nếu user gõ ngoặc nhọn tùy ý)."""
+    if not template:
+        return ""
+    def _rep(m):
+        key = m.group(1)
+        if key in variables:
+            val = variables[key]
+            return "" if val is None else str(val)
+        return m.group(0)
+    return re.sub(r"\{([a-zA-Z0-9_]+)\}", _rep, str(template))
+
+
 def load_legit_config() -> dict:
-    """Đọc cấu hình Biểu Mẫu & Embed Legit từ config/legit_config.json."""
+    """Đọc cấu hình Biểu Mẫu & Embed Legit (Basic Lowkey + Template tự do) từ config/legit_config.json."""
     cfg_file = os.path.join(os.path.dirname(__file__), "config", "legit_config.json")
     default = {
-        "button_label": "Đánh Giá / Gửi Legit",
-        "button_emoji": "✍️",
-        "button_style": "success",
-        "embed_title_emoji": "📋",
-        "embed_title": "BIỂU MẪU ĐÁNH GIÁ DỊCH VỤ (LEGIT)",
-        "embed_color": "#2B2D31",
-        "star_emoji": "⭐",
-        "modal_title": "Biểu Mẫu Đánh Giá Dịch Vụ (Legit)",
+        "button_label": "Gửi Legit",
+        "button_emoji": "",
+        "button_style": "secondary",
+        "embed_title_emoji": "",
+        "embed_title": "Legit",
+        "embed_color": "#1E1F22",
+        "request_template": "{customer} → {staff} · {product} · {stars}",
+        "request_footer": "#{bill_no} · [OID:{order_id}]",
+        "star_emoji": "★",
+        "modal_title": "Đánh giá (Legit)",
         "star_default": "5",
-        "placeholder_note": "Nhập nhận xét / feedback của bạn cho nhân viên làm đơn (bắt buộc)...",
-        "review_title_emoji": "📋",
-        "review_title": "Đánh giá của khách hàng:",
-        "review_color": "#2B2D31",
+        "placeholder_note": "Nhận xét ngắn...",
+        "review_title_emoji": "",
+        "review_title": "",
+        "review_template": "{customer} · {product}\n{stars} ({star_count}/5)\n> {comment}",
+        "review_footer": "Legit #{legit_no}",
+        "review_color": "#1E1F22",
+        "review_banner_url": "",
+        "sync_footer_tag": True,
     }
     if os.path.exists(cfg_file):
         try:
@@ -3076,18 +3105,19 @@ def save_legit_config(cfg: dict) -> dict:
 
 
 def load_bill_config() -> dict:
-    """Đọc cấu hình hiển thị Bill & Bảng Custom Emoji Sản Phẩm từ config/bill_config.json."""
+    """Đọc cấu hình hiển thị Bill (Basic Lowkey + Template tự do) & Custom Emoji Sản Phẩm từ config/bill_config.json."""
     cfg_file = os.path.join(os.path.dirname(__file__), "config", "bill_config.json")
     default = {
-        "prefix": "» `+`",
-        "bill_label": "**Bill:**",
-        "of_label": "**của**",
-        "product_label": "**Sản phẩm:**",
-        "qty_label": "**Số lượng:**",
-        "pending_emoji": "⏳",
-        "pending_text": "**Đang thực hiện**",
-        "done_emoji": "✅",
-        "done_text": "**Done**",
+        "prefix": "·",
+        "bill_label": "#",
+        "of_label": "·",
+        "product_label": "",
+        "qty_label": "×",
+        "pending_emoji": "○",
+        "pending_text": "Đang làm",
+        "done_emoji": "●",
+        "done_text": "Done",
+        "line_template": "{prefix} Bill `{bill_no}` · {customer} · {product} ×`{qty}` · {status}",
         "product_wrap": "code",
         "emoji_position": "before",
         "default_product_emoji": "",
@@ -3742,31 +3772,46 @@ def format_bill_line(
 ) -> str:
     """
     Định dạng chuẩn 1 dòng Bill trong Kênh Quản Lý Bill dựa theo config/bill_config.json.
-    Hỗ trợ tùy chỉnh Prefix, Icon Đang thực hiện / Done, Style tên sản phẩm và Custom Emoji theo từng đơn.
+    Hỗ trợ Template tự do (line_template) + Custom Emoji toàn phần (Server Emoji / Unicode / Trống).
     """
     cfg = load_bill_config()
-    prefix = replace_custom_emoji_shortcodes(guild, str(cfg.get("prefix", "» `+`") or "").strip())
-    bill_label = replace_custom_emoji_shortcodes(guild, str(cfg.get("bill_label", "**Bill:**") or "**Bill:**").strip())
-    of_label = replace_custom_emoji_shortcodes(guild, str(cfg.get("of_label", "**của**") or "**của**").strip())
-    prod_label = replace_custom_emoji_shortcodes(guild, str(cfg.get("product_label", "**Sản phẩm:**") or "**Sản phẩm:**").strip())
-    qty_label = replace_custom_emoji_shortcodes(guild, str(cfg.get("qty_label", "**Số lượng:**") or "**Số lượng:**").strip())
+    re_em = lambda s: replace_custom_emoji_shortcodes(guild, str(s or "").strip())
+
+    prefix = re_em(cfg.get("prefix", "·"))
+    bill_label = re_em(cfg.get("bill_label", "#"))
+    of_label = re_em(cfg.get("of_label", "·"))
+    prod_label = re_em(cfg.get("product_label", ""))
+    qty_label = re_em(cfg.get("qty_label", "×"))
 
     prod_str = format_product_with_emoji(guild, item_name)
     qty = max(1, int(quantity or 1))
 
     if is_done:
-        st_emoji = replace_custom_emoji_shortcodes(guild, str(cfg.get("done_emoji", "✅") or "").strip())
-        st_text = replace_custom_emoji_shortcodes(guild, str(cfg.get("done_text", "**Done**") or "**Done**").strip())
+        st_emoji = re_em(cfg.get("done_emoji", ""))
+        st_text = re_em(cfg.get("done_text", "Done"))
     else:
-        st_emoji = replace_custom_emoji_shortcodes(guild, str(cfg.get("pending_emoji", "⏳") or "").strip())
-        st_text = replace_custom_emoji_shortcodes(guild, str(cfg.get("pending_text", "**Đang thực hiện**") or "**Đang thực hiện**").strip())
+        st_emoji = re_em(cfg.get("pending_emoji", ""))
+        st_text = re_em(cfg.get("pending_text", "Đang làm"))
 
     status_str = f"{st_emoji} {st_text}".strip()
+    line_tpl = str(cfg.get("line_template") or "").strip()
+    if line_tpl:
+        rendered = _render_safe_template(line_tpl, {
+            "prefix": prefix,
+            "bill_no": bill_no,
+            "customer": f"<@{customer_id}>",
+            "product": prod_str,
+            "qty": qty,
+            "status": status_str,
+            "status_emoji": st_emoji,
+            "status_text": st_text,
+        })
+        return re.sub(r" {2,}", " ", replace_custom_emoji_shortcodes(guild, rendered)).strip()
+
     head = f"{prefix} {bill_label}".strip()
-    return (
-        f"{head} `{bill_no}` {of_label} <@{customer_id}> "
-        f"**|** {prod_label} {prod_str} **|** {qty_label} `{qty}` **|** {status_str}"
-    )
+    prod_part = f"{prod_label} {prod_str}".strip()
+    qty_part = f"{qty_label} `{qty}`".strip()
+    return f"{head} `{bill_no}` {of_label} <@{customer_id}> · {prod_part} · {qty_part} · {status_str}".strip()
 
 
 async def sync_bill_log_message(guild: discord.Guild, row) -> bool:
@@ -3800,7 +3845,7 @@ async def sync_bill_log_message(guild: discord.Guild, row) -> bool:
     if not log_msg:
         bill_ch = resolve_order_bill_channel(guild, None)
         if isinstance(bill_ch, discord.TextChannel):
-            pat = re.compile(rf"\bBill:\s*`?{bill_no}`?\b")
+            pat = re.compile(rf"(?:Bill:?\s*#?|#)`?{bill_no}`?\b", re.IGNORECASE)
             try:
                 async for m in bill_ch.history(limit=80):
                     if bot.user and m.author.id == bot.user.id and pat.search(m.content or ""):
@@ -3924,6 +3969,65 @@ def get_recent_bills_for_guild(guild: discord.Guild, limit: int = 20) -> list[di
     return out
 
 
+# Hỗ trợ đọc & giữ nguyên font số Unicode trên tên kênh (VD: ✨・『✅』｜legit・𝟔𝟓𝟔, 𝟲𝟱𝟲, ６５６, 656)
+_FANCY_DIGIT_BASES = (
+    0x1D7CE,  # Mathematical Bold 𝟎-𝟗
+    0x1D7D8,  # Double-Struck 𝟘-𝟡
+    0x1D7E2,  # Sans-Serif 𝟢-𝟫
+    0x1D7EC,  # Sans-Serif Bold 𝟬-𝟵
+    0x1D7F6,  # Monospace 𝟶-𝟿
+    0xFF10,   # Fullwidth ０-９
+)
+
+
+def _detect_digit_style_base(sample_digits: str) -> int:
+    if not sample_digits:
+        return 0x30
+    cp = ord(sample_digits[0])
+    for base in _FANCY_DIGIT_BASES:
+        if base <= cp <= base + 9:
+            return base
+    return 0x30
+
+
+def _format_number_with_style(num: int, base_cp: int = 0x30) -> str:
+    s = str(max(0, int(num or 0)))
+    if base_cp == 0x30:
+        return s
+    return "".join(chr(base_cp + (ord(ch) - 48)) if "0" <= ch <= "9" else ch for ch in s)
+
+
+def parse_trailing_legit_number(channel_name: str) -> Optional[int]:
+    """Đọc số Legit ở cuối tên kênh (kể cả font số Unicode đậm 𝟔𝟓𝟔 / 𝟲𝟱𝟲 / ６５６ / 656)."""
+    raw = str(channel_name or "")
+    normalized = unicodedata.normalize("NFKD", raw)
+    m = re.search(r"[・\-_｜|•·]\s*(\d+)\s*$", normalized)
+    if not m:
+        return None
+    try:
+        return int(m.group(1))
+    except ValueError:
+        return None
+
+
+def build_updated_legit_channel_name(old_name: str, next_number: int, fallback_prefix: str = "✨・『✅』｜Legit・") -> str:
+    """Cập nhật số Legit ở cuối tên kênh nhưng giữ nguyên 100% ký tự & font chữ số gốc của kênh."""
+    raw = str(old_name or "")
+    chars = list(raw)
+    end = len(chars) - 1
+    while end >= 0 and chars[end].isspace():
+        end -= 1
+    start = end
+    while start >= 0 and unicodedata.normalize("NFKD", chars[start]).isdigit():
+        start -= 1
+    trailing = "".join(chars[start + 1 : end + 1])
+    before = "".join(chars[: start + 1])
+    if trailing and re.search(r"legit|feedback|uy-tin|danh-gia", unicodedata.normalize("NFKD", raw), re.IGNORECASE):
+        style_base = _detect_digit_style_base(trailing)
+        return f"{before}{_format_number_with_style(next_number, style_base)}"
+    return f"{fallback_prefix}{next_number}"
+
+
 def build_customer_review_embed(
     guild: Optional[discord.Guild],
     customer_id: int,
@@ -3931,24 +4035,22 @@ def build_customer_review_embed(
     item_name: str,
     stars: int = 5,
     comment_text: str = "Uy tín, nhanh gọn",
+    legit_no: Optional[int] = None,
+    bill_no: Optional[int] = None,
 ) -> discord.Embed:
     """
-    Tạo Embed Đánh giá của khách hàng chuẩn mẫu ảnh #✨・『✅』｜Legit・612:
-    📋 Đánh giá của khách hàng:
-    • 👤 Khách hàng: @pee
-    • 🪪 Nhân viên làm đơn: @.tt
-    • 📦 Sản phẩm: 🪽 `acc dixcot`
-    • ⭐⭐⭐⭐⭐
-    • ⭐ Đánh giá của khách hàng:
-    > Vip
+    Tạo Embed bài đăng Legit chuẩn Basic Lowkey + Template text & emoji tự do từ config/legit_config.json.
+    Đồng bộ visual & thẻ `Legit #<N>` với Hwight-ORB.
     """
     cfg = load_legit_config()
-    title_emoji = replace_custom_emoji_shortcodes(guild, cfg.get("review_title_emoji") or cfg.get("embed_title_emoji") or "📋")
-    title_text = cfg.get("review_title") or "Đánh giá của khách hàng:"
-    star_emoji = replace_custom_emoji_shortcodes(guild, cfg.get("star_emoji") or "⭐")
-    color_hex = cfg.get("review_color") or cfg.get("embed_color") or ""
+    re_em = lambda s: replace_custom_emoji_shortcodes(guild, str(s or ""))
+
+    title_emoji = re_em(cfg.get("review_title_emoji", "")).strip()
+    title_raw = str(cfg.get("review_title", "") or "").strip()
+    star_emoji = re_em(cfg.get("star_emoji") if cfg.get("star_emoji") is not None else "★").strip() or "★"
+    color_hex = str(cfg.get("review_color") or cfg.get("embed_color") or "#1E1F22").strip()
     try:
-        embed_color = int(color_hex.lstrip("#"), 16) if color_hex else COLOR_STORE
+        embed_color = int(color_hex.lstrip("#"), 16)
     except ValueError:
         embed_color = COLOR_STORE
 
@@ -3965,18 +4067,56 @@ def build_customer_review_embed(
         elif raw_s.startswith("<@"):
             staff_display = raw_s
         else:
-            staff_display = raw_s or "Staff Store"
+            staff_display = raw_s or "Staff"
 
     clean_comment = (comment_text or "Uy tín").strip()
     quoted_comment = "\n".join(f"> {line}" for line in clean_comment.splitlines()) if clean_comment else "> Uy tín"
-    header = f"{title_emoji} **{title_text}**".strip() if (title_emoji or title_text) else ""
-    lines = []
-    if header:
-        lines.append(header)
-    lines.append(f"<@{customer_id}> → {staff_display}")
-    lines.append(f"{prod_str} · {star_str}")
-    lines.append(quoted_comment)
-    return discord.Embed(description="\n".join(lines), color=embed_color)
+    now_str = datetime.now(VN_TZ).strftime("%H:%M %d/%m/%Y")
+    lno = int(legit_no) if legit_no is not None else (get_total_legit_count(guild.id) if guild else 1)
+
+    tpl_vars = {
+        "customer": f"<@{customer_id}>",
+        "staff": staff_display,
+        "product": prod_str,
+        "stars": star_str,
+        "star_count": stars_clamped,
+        "star_emoji": star_emoji,
+        "comment": clean_comment,
+        "comment_quote": quoted_comment,
+        "legit_no": lno,
+        "bill_no": bill_no if bill_no is not None else "",
+        "time": now_str,
+    }
+
+    title_rendered = re_em(_render_safe_template(title_raw, tpl_vars)).strip()
+    header = f"{title_emoji} {title_rendered}".strip()
+
+    body_tpl = str(cfg.get("review_template") or "").strip()
+    if not body_tpl:
+        body_tpl = "{customer} · {product}\n{stars} ({star_count}/5)\n> {comment}"
+    desc = re_em(_render_safe_template(body_tpl, tpl_vars)).strip()
+
+    embed = discord.Embed(
+        title=header[:256] if header else None,
+        description=desc[:4096],
+        color=embed_color,
+    )
+
+    banner = str(cfg.get("review_banner_url") or "").strip()
+    if banner.startswith(("http://", "https://")):
+        embed.set_image(url=banner)
+
+    footer_tpl = str(cfg.get("review_footer") if cfg.get("review_footer") is not None else "Legit #{legit_no}").strip()
+    footer_txt = re_em(_render_safe_template(footer_tpl, tpl_vars)).strip()
+    # Đảm bảo luôn có thẻ `Legit #<N>` ở footer (nếu bật sync_footer_tag) để đồng bộ 2 chiều với Hwight-ORB
+    sync_tag = cfg.get("sync_footer_tag", True) is not False
+    if sync_tag:
+        combined = f"{header} {desc} {footer_txt}"
+        if not re.search(rf"Legit\s*#\s*{lno}\b", unicodedata.normalize("NFKD", combined), re.IGNORECASE):
+            footer_txt = f"{footer_txt} · Legit #{lno}".strip(" ·")
+    if footer_txt:
+        embed.set_footer(text=footer_txt[:2048])
+    return embed
 
 
 def get_total_legit_count(guild_id: int) -> int:
@@ -3988,7 +4128,72 @@ def get_total_legit_count(guild_id: int) -> int:
             "SELECT COUNT(*) FROM legit_feedbacks WHERE guild_id = ?",
             (guild_id,),
         ).fetchone()[0]
-    return base + int(cnt or 0)
+    return max(0, base + int(cnt or 0))
+
+
+def set_total_legit_count(guild_id: int, target_total: int) -> int:
+    """Đặt chính xác tổng số Legit (hỗ trợ cả tăng lẫn giảm khi bộ đếm bị lệch)."""
+    safe_target = max(0, int(target_total or 0))
+    get_guild_settings(guild_id)
+    with get_db() as conn:
+        cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM legit_feedbacks WHERE guild_id = ?",
+                (guild_id,),
+            ).fetchone()[0]
+            or 0
+        )
+        new_base = safe_target - cnt
+        conn.execute(
+            "UPDATE store_settings SET legit_base_count = ? WHERE guild_id = ?",
+            (new_base, guild_id),
+        )
+        conn.commit()
+    return get_total_legit_count(guild_id)
+
+
+async def sync_observed_legit_count(
+    guild: Optional[discord.Guild],
+    legit_channel: Optional[discord.abc.Messageable] = None,
+) -> Tuple[int, Optional[int], int]:
+    """
+    Đồng bộ 2 chiều với Hwight-ORB: đọc số Legit lớn nhất đang có từ:
+    1) Tên kênh Legit (hỗ trợ số Unicode đậm 𝟔𝟓𝟔)
+    2) 30 tin nhắn gần nhất trong kênh Legit (bắt tất cả thẻ `Legit #<N>` từ cả 2 bot)
+    3) Tổng hiện tại trong SQLite.
+    Trả về (total_after_sync, channel_name_num, max_msg_num).
+    """
+    if not guild:
+        return 0, None, 0
+    ch = legit_channel or await resolve_legit_channel(guild)
+    cur_total = get_total_legit_count(guild.id)
+    if not ch:
+        return cur_total, None, 0
+
+    from_name = parse_trailing_legit_number(getattr(ch, "name", ""))
+    from_msgs = 0
+    try:
+        async for m in ch.history(limit=30):
+            parts = [m.content or ""]
+            for e in (m.embeds or []):
+                parts.append(e.title or "")
+                parts.append(e.description or "")
+                if e.footer and e.footer.text:
+                    parts.append(e.footer.text)
+                for fld in (e.fields or []):
+                    parts.append(f"{fld.name or ''} {fld.value or ''}")
+            blob = unicodedata.normalize("NFKD", " ".join(parts))
+            for match in re.finditer(r"Legit\s*#\s*(\d+)", blob, re.IGNORECASE):
+                n = int(match.group(1))
+                if n > from_msgs:
+                    from_msgs = n
+    except Exception:
+        pass
+
+    observed = max(cur_total, from_name or 0, from_msgs)
+    if observed > cur_total:
+        set_total_legit_count(guild.id, observed)
+    return get_total_legit_count(guild.id), from_name, from_msgs
 
 
 def get_bill_number_for_order(guild_id: int, order_id: int) -> int:
@@ -4017,11 +4222,14 @@ def resolve_order_row_by_bill_no(guild_id: int, bill_or_order_no: int):
     return None
 
 
-async def update_legit_channel_counter(guild: discord.Guild, legit_channel: Optional[discord.TextChannel] = None) -> Optional[str]:
+async def update_legit_channel_counter(
+    guild: discord.Guild,
+    legit_channel: Optional[discord.TextChannel] = None,
+    force: bool = False,
+) -> Optional[str]:
     """
-    Tự động cập nhật số Legit lên tên kênh theo đúng mẫu:
-    ✨・『✅』｜Legit・612
-    (Xử lý mượt giới hạn Rate Limit đổi tên kênh 2 lần / 10 phút của Discord bằng hàng đợi ngầm).
+    Cập nhật số Legit lên tên kênh an toàn (giữ nguyên font số Unicode đậm 𝟔𝟓𝟔,
+    KHÔNG BAO GIỜ tự tụt ngược số của bot khác trừ khi admin bấm force=True).
     """
     if not guild:
         return None
@@ -4035,20 +4243,16 @@ async def update_legit_channel_counter(guild: discord.Guild, legit_channel: Opti
             lambda c: any(k in c.name.lower() for k in ["legit", "feedback", "uy-tin", "danh-gia"]),
             guild.text_channels,
         )
-    if not ch:
+    if not ch or isinstance(ch, discord.Thread):
         return None
 
     total = get_total_legit_count(guild.id)
+    current_ch_num = parse_trailing_legit_number(ch.name)
+    if not force and current_ch_num is not None and current_ch_num >= total:
+        return ch.name
 
-    # Nếu tên kênh cũ đã có số ở cuối (VD: ✨・『✅』｜Legit・611 hoặc legit-611), thay số cuối bằng total
-    # Nếu chưa có định dạng chuẩn, đặt thành ✨・『✅』｜Legit・{total}
-    old_name = ch.name
-    if "legit" in old_name.lower() and re.search(r"[・\-_｜|]\s*\d+$", old_name):
-        new_name = re.sub(r"([・\-_｜|]\s*)\d+$", rf"\g<1>{total}", old_name)
-    else:
-        new_name = f"✨・『✅』｜Legit・{total}"
-
-    if old_name == new_name:
+    new_name = build_updated_legit_channel_name(ch.name, total)
+    if ch.name == new_name:
         return new_name
 
     async def _do_rename():
@@ -4057,14 +4261,13 @@ async def update_legit_channel_counter(guild: discord.Guild, legit_channel: Opti
         _LEGIT_RENAME_LOCKS[ch.id] = True
         try:
             latest_total = get_total_legit_count(guild.id)
-            target_name = (
-                re.sub(r"([・\-_｜|]\s*)\d+$", rf"\g<1>{latest_total}", ch.name)
-                if ("legit" in ch.name.lower() and re.search(r"[・\-_｜|]\s*\d+$", ch.name))
-                else f"✨・『✅』｜Legit・{latest_total}"
-            )
+            cur_num = parse_trailing_legit_number(ch.name)
+            if not force and cur_num is not None and cur_num >= latest_total:
+                return
+            target_name = build_updated_legit_channel_name(ch.name, latest_total)
             if ch.name != target_name:
                 await asyncio.wait_for(
-                    ch.edit(name=target_name, reason=f"Cập nhật bộ đếm Legit: {latest_total}"),
+                    ch.edit(name=target_name, reason=f"Cập nhật bộ đếm Legit: #{latest_total}"),
                     timeout=6.0,
                 )
         except Exception:
@@ -4179,6 +4382,10 @@ class LegitFeedbackModal(ui.Modal, title="Gửi Đánh Giá / Xác Nhận Legit"
         item_val = self.item_input.value.strip()
         comment_val = self.comment_input.value.strip()
 
+        legit_ch = await resolve_legit_channel(interaction.guild) if interaction.guild else None
+        if interaction.guild:
+            await sync_observed_legit_count(interaction.guild, legit_ch)
+
         with get_db() as conn:
             conn.execute(
                 """
@@ -4197,6 +4404,7 @@ class LegitFeedbackModal(ui.Modal, title="Gửi Đánh Giá / Xác Nhận Legit"
             )
             conn.commit()
 
+        total_legit = get_total_legit_count(interaction.guild_id) if interaction.guild_id else 1
         embed = build_customer_review_embed(
             interaction.guild,
             customer_id=interaction.user.id,
@@ -4204,13 +4412,13 @@ class LegitFeedbackModal(ui.Modal, title="Gửi Đánh Giá / Xác Nhận Legit"
             item_name=item_val,
             stars=stars,
             comment_text=comment_val,
+            legit_no=total_legit,
         )
 
         await interaction.followup.send(
-            "✅ Đã ghi nhận đánh giá Legit của bạn! Cảm ơn bạn đã ủng hộ Store.", ephemeral=True
+            f"Đã ghi nhận Legit `#{total_legit}`.", ephemeral=True
         )
 
-        legit_ch = await resolve_legit_channel(interaction.guild)
         target_ch = legit_ch or interaction.channel
 
         ok_post, err_post = await safe_send(target_ch, embed=embed)
@@ -4234,7 +4442,7 @@ class LegitFeedbackModal(ui.Modal, title="Gửi Đánh Giá / Xác Nhận Legit"
             await update_legit_channel_counter(interaction.guild, legit_ch)
 
 
-class OrderLegitNoteModal(ui.Modal, title="Biểu Mẫu Đánh Giá Dịch Vụ (Legit)"):
+class OrderLegitNoteModal(ui.Modal, title="Đánh giá (Legit)"):
     def __init__(self, order_id: int, default_item: str = "", default_stars: int = 5, staff_id: int = 0):
         super().__init__()
         self.order_id = order_id
@@ -4242,25 +4450,23 @@ class OrderLegitNoteModal(ui.Modal, title="Biểu Mẫu Đánh Giá Dịch Vụ 
         self.staff_id = staff_id
 
         cfg = load_legit_config()
-        self.title = str(cfg.get("modal_title") or "Biểu Mẫu Đánh Giá Dịch Vụ (Legit)")[:45]
+        self.title = str(cfg.get("modal_title") or "Đánh giá (Legit)")[:45]
 
-        # Ô 1: Số sao đánh giá - mặc định 5 sao
         def_stars = str(max(1, min(5, int(default_stars or cfg.get("star_default", 5) or 5))))
         self.stars_input = ui.TextInput(
-            label="Số sao đánh giá (Mặc định: 5 sao)",
-            placeholder="Nhập số từ 1 đến 5 (Mặc định: 5)",
+            label="Số sao (1 - 5)",
+            placeholder="5",
             default=def_stars,
             required=True,
             max_length=1,
         )
 
-        # Ô 2: 1 ô để trống bắt khách nhập nội dung legit cho người tạo lệnh
         self.note_input = ui.TextInput(
-            label="Nội dung đánh giá Legit (Bắt buộc)",
+            label="Nhận xét",
             style=discord.TextStyle.paragraph,
-            placeholder=cfg.get("placeholder_note", "Nhập nhận xét / feedback của bạn cho nhân viên làm đơn (bắt buộc)..."),
-            default="",  # Ô để trống 100%!
-            required=True,  # Bắt buộc khách phải nhập!
+            placeholder=str(cfg.get("placeholder_note") or "Nhận xét ngắn...")[:100],
+            default="",
+            required=True,
             max_length=400,
         )
         self.add_item(self.stars_input)
@@ -4275,7 +4481,7 @@ class OrderLegitNoteModal(ui.Modal, title="Biểu Mẫu Đánh Giá Dịch Vụ 
             stars = 5
         note_text = self.note_input.value.strip()
         if not note_text:
-            return await interaction.followup.send("⚠️ Bạn vui lòng nhập nội dung nhận xét / đánh giá Legit!", ephemeral=True)
+            return await interaction.followup.send("Vui lòng nhập nhận xét.", ephemeral=True)
         item_val = self.default_item or "Dịch vụ Store"
         await confirm_order_legit(interaction, self.order_id, note_text, stars=stars, updated_item=item_val)
 
@@ -4290,33 +4496,53 @@ def build_lg_request_embed(
     selected_stars: int = 5,
 ) -> discord.Embed:
     """
-    Tạo Embed Biểu Mẫu Đánh Giá Legit khi nhân viên gõ `.lg @khach [sản phẩm]`:
-    - Chỉ dùng 1 nút bấm duy nhất bên dưới để điền nhận xét và số sao (mặc định 5 sao).
-    - Cấu hình emoji, tiêu đề, màu sắc, icon sao được tải từ config/legit_config.json.
+    Tạo Embed Biểu Mẫu Đánh Giá Legit (Basic Lowkey + Template tự do & Custom Emoji).
     """
     cfg = load_legit_config()
-    title_emoji = replace_custom_emoji_shortcodes(guild, cfg.get("embed_title_emoji", "📋"))
-    title_text = cfg.get("embed_title", "BIỂU MẪU ĐÁNH GIÁ DỊCH VỤ (LEGIT)")
-    star_emoji = replace_custom_emoji_shortcodes(guild, cfg.get("star_emoji", "⭐"))
-    btn_emoji = replace_custom_emoji_shortcodes(guild, cfg.get("button_emoji", "✍️"))
-    btn_label = cfg.get("button_label", "Đánh Giá / Gửi Legit")
-    color_hex = cfg.get("embed_color", "")
+    re_em = lambda s: replace_custom_emoji_shortcodes(guild, str(s or ""))
+
+    title_emoji = re_em(cfg.get("embed_title_emoji", "")).strip()
+    title_raw = str(cfg.get("embed_title", "Legit") or "").strip()
+    star_emoji = re_em(cfg.get("star_emoji") if cfg.get("star_emoji") is not None else "★").strip() or "★"
+    color_hex = str(cfg.get("embed_color") or "#1E1F22").strip()
     try:
-        embed_color = int(color_hex.lstrip("#"), 16) if color_hex else COLOR_STORE
+        embed_color = int(color_hex.lstrip("#"), 16)
     except ValueError:
         embed_color = COLOR_STORE
 
     stars_clamped = max(1, min(5, int(selected_stars or cfg.get("star_default", 5) or 5)))
     star_icons = star_emoji * stars_clamped
     prod_str = format_product_with_emoji(guild, item_name)
+    cur_legit = get_total_legit_count(guild.id) if guild else 0
 
-    header = f"{title_emoji} **{title_text}**".strip()
-    desc = (
-        f"{header} · `#{bill_no}`\n"
-        f"<@{customer_id}> → <@{staff_id}> · {prod_str} · {star_icons}"
+    tpl_vars = {
+        "customer": f"<@{customer_id}>",
+        "staff": f"<@{staff_id}>",
+        "product": prod_str,
+        "stars": star_icons,
+        "star_count": stars_clamped,
+        "star_emoji": star_emoji,
+        "bill_no": bill_no,
+        "order_id": order_id,
+        "legit_no": cur_legit + 1,
+    }
+
+    title_rendered = re_em(_render_safe_template(title_raw, tpl_vars)).strip()
+    header = f"{title_emoji} {title_rendered}".strip()
+
+    req_tpl = str(cfg.get("request_template") or "").strip() or "{customer} → {staff} · {product} · {stars}"
+    desc = re_em(_render_safe_template(req_tpl, tpl_vars)).strip()
+
+    embed = discord.Embed(
+        title=header[:256] if header else None,
+        description=desc[:4096],
+        color=embed_color,
     )
-    embed = discord.Embed(description=desc, color=embed_color)
-    embed.set_footer(text=f"#{bill_no} · [OID:{order_id}]")
+    ft_tpl = str(cfg.get("request_footer") or "#{bill_no} · [OID:{order_id}]").strip()
+    ft_txt = re_em(_render_safe_template(ft_tpl, tpl_vars)).strip()
+    if f"[OID:{order_id}]" not in ft_txt:
+        ft_txt = f"{ft_txt} · [OID:{order_id}]".strip(" ·")
+    embed.set_footer(text=ft_txt[:2048])
     return embed
 
 
@@ -4329,11 +4555,11 @@ async def confirm_order_legit(
 ):
     """
     Xử lý khi khách bấm đánh giá / xác nhận Legit:
-    1. Trả lời ngay (defer) để chống 100% lỗi 'ứng dụng không phản hồi'.
-    2. Lưu đánh giá vào legit_feedbacks & cập nhật trạng thái đơn sang 'legit'.
-    3. Đổi dòng Bill trong Kênh Quản Lý Bill sang | ✅ Done (nếu có).
-    4. Đăng Embed 📋 Đánh giá của khách hàng: vào kênh Legit.
-    5. Tự động tăng số Legit trên tên kênh ✨・『✅』｜Legit・612.
+    1. Defer ngay chống timeout.
+    2. Đồng bộ 2 chiều số Legit hiện có trên kênh (tránh lệch với Hwight-ORB).
+    3. Lưu đánh giá vào legit_feedbacks & cập nhật đơn sang 'legit'.
+    4. Đổi dòng Bill sang Done (nếu có).
+    5. Đăng Embed Legit (kèm thẻ Legit #<N>) vào kênh Legit và cập nhật tên kênh an toàn.
     """
     if not interaction.response.is_done():
         await interaction.response.defer(ephemeral=True)
@@ -4344,7 +4570,7 @@ async def confirm_order_legit(
         ).fetchone()
 
     if not row:
-        return await interaction.followup.send("⚠️ Không tìm thấy dữ liệu đơn hàng này.", ephemeral=True)
+        return await interaction.followup.send("Không tìm thấy dữ liệu đơn hàng này.", ephemeral=True)
 
     guild = interaction.guild or bot.get_guild(row["guild_id"])
     bill_no = get_bill_number_for_order(row["guild_id"], order_id)
@@ -4361,15 +4587,20 @@ async def confirm_order_legit(
 
     if not (is_customer or is_staff):
         return await interaction.followup.send(
-            f"⚠️ Chỉ khách hàng <@{row['customer_id']}> mới có thể gửi đánh giá cho biểu mẫu này!",
+            f"Chỉ khách hàng <@{row['customer_id']}> mới có thể gửi đánh giá.",
             ephemeral=True,
         )
 
     if row["status"] == "legit":
         return await interaction.followup.send(
-            f"✅ Đơn hàng **Bill #{bill_no}** đã được đánh giá Legit trước đó rồi!",
+            f"Bill `#{bill_no}` đã đánh giá Legit trước đó.",
             ephemeral=True,
         )
+
+    # Tìm kênh Legit & đồng bộ số Legit hiện có từ kênh + tin nhắn của Hwight-ORB trước khi +1
+    legit_ch = await resolve_legit_channel(guild) if guild else None
+    if guild:
+        await sync_observed_legit_count(guild, legit_ch)
 
     now_str = datetime.now(VN_TZ).strftime("%H:%M %d/%m/%Y")
     stars_clamped = max(1, min(5, int(stars or row["stars"] or 5)))
@@ -4398,6 +4629,8 @@ async def confirm_order_legit(
         )
         conn.commit()
 
+    total_legit = get_total_legit_count(row["guild_id"])
+
     review_embed = build_customer_review_embed(
         guild,
         customer_id=row["customer_id"],
@@ -4405,12 +4638,9 @@ async def confirm_order_legit(
         item_name=final_item,
         stars=stars_clamped,
         comment_text=comment_text,
+        legit_no=total_legit,
+        bill_no=bill_no,
     )
-
-    total_legit = get_total_legit_count(row["guild_id"])
-
-    # Tìm kênh Legit của Server (ưu tiên kênh đã setup, có fetch API dự phòng khi cache thiếu)
-    legit_ch = await resolve_legit_channel(guild) if guild else None
 
     # 1. Cập nhật biểu mẫu tại chỗ (nếu có message)
     if interaction.message:
@@ -4420,30 +4650,24 @@ async def confirm_order_legit(
             else:
                 legit_mention = legit_ch.mention if legit_ch else "kênh Legit"
                 await interaction.message.edit(
-                    content=f"✅ **Đã gửi lượt đánh giá Legit (`#{total_legit}`) vào {legit_mention}!**",
+                    content=f"Đã đăng `Legit #{total_legit}` tại {legit_mention}.",
                     embed=review_embed,
                     view=None,
                 )
         except Exception:
             pass
 
-    # 2. Đăng lượt đánh giá Legit vào kênh Legit (báo lỗi rõ ràng nếu không gửi được)
+    # 2. Đăng lượt đánh giá Legit vào kênh Legit
     legit_post_error = ""
     if legit_ch is None:
-        legit_post_error = (
-            "⚠️ **Server chưa cài kênh Legit** nên lượt đánh giá chưa được đăng. "
-            "Admin hãy dùng `.setuplegit #kênh` hoặc Dashboard để cài đặt."
-        )
+        legit_post_error = "Chưa cài kênh Legit (`.setuplegit #kênh` hoặc Dashboard)."
     elif not interaction.channel or interaction.channel.id != legit_ch.id:
         ok_post, err_post = await safe_send(legit_ch, embed=review_embed)
         if not ok_post:
-            legit_post_error = (
-                f"⚠️ Bot **không gửi được** vào {legit_ch.mention}: `{err_post}`. "
-                f"Hãy cấp quyền `Xem kênh` + `Gửi tin nhắn` + `Nhúng liên kết` cho bot ở kênh đó."
-            )
+            legit_post_error = f"Không gửi được vào {legit_ch.mention}: `{err_post}`"
             print(f"⚠️ [LEGIT] Không gửi được vào #{legit_ch.name}: {err_post}")
 
-    # 3. Đảm bảo dòng Bill trong Kênh Quản Lý Bill hiển thị | ✅ Done
+    # 3. Đảm bảo dòng Bill trong Kênh Quản Lý Bill hiển thị Done
     if guild:
         try:
             log_ch_id = row["order_log_channel_id"] if "order_log_channel_id" in row.keys() else 0
@@ -4467,10 +4691,9 @@ async def confirm_order_legit(
 
     await interaction.followup.send(
         (
-            f"✅ Cảm ơn bạn đã đánh giá **{stars_clamped}⭐** cho <@{row['staff_id']}>! "
-            f"Lượt Legit thứ **`#{total_legit}`** đã được đăng vào {legit_ch.mention if legit_ch else 'kênh Legit'}."
+            f"Đã ghi nhận `Legit #{total_legit}` ({stars_clamped}/5) tại {legit_ch.mention if legit_ch else 'kênh Legit'}."
             if not legit_post_error
-            else f"✅ Đã ghi nhận đánh giá **{stars_clamped}⭐** của bạn (Legit `#{total_legit}`).\n{legit_post_error}"
+            else f"Đã ghi nhận `Legit #{total_legit}`.\n{legit_post_error}"
         ),
         ephemeral=True,
     )
@@ -4478,7 +4701,6 @@ async def confirm_order_legit(
     if not guild:
         return
 
-    # Nếu đơn hàng được tạo trong kênh Ticket, tự động chuyển Ticket sang danh mục ✅ ĐƠN HOÀN TẤT
     try:
         orig_ch_id = row["channel_id"] if "channel_id" in row.keys() else 0
         orig_ch = guild.get_channel(orig_ch_id) if orig_ch_id else None
@@ -4490,25 +4712,18 @@ async def confirm_order_legit(
     except Exception:
         pass
 
-    # Tự động tăng số Legit trên tên kênh ✨・『✅』｜Legit・612
     if legit_ch:
         await update_legit_channel_counter(guild, legit_ch)
 
 
 class OrderLegitRequestView(ui.View):
-    """
-    Biểu mẫu Đánh Giá Legit rút gọn 1 Nút Duy Nhất:
-    - Bỏ hoàn toàn Select Menu chọn sao và nút gửi nhanh rườm rà.
-    - Khách chỉ cần bấm 1 nút duy nhất để mở Modal.
-    - Trong Modal: Ô 1 điền sẵn 5 sao (mặc định), Ô 2 để trống bắt buộc khách nhập feedback cho người tạo lệnh.
-    - Hỗ trợ setup icon / emoji tùy ý từ Web Dashboard.
-    """
+    """Biểu mẫu Đánh Giá Legit 1 nút Lowkey (hỗ trợ bỏ trống emoji hoặc gắn Custom Server Emoji)."""
     def __init__(self, cfg: Optional[dict] = None, guild: Optional[discord.Guild] = None):
         super().__init__(timeout=None)
         c = cfg or load_legit_config()
-        btn_label = c.get("button_label") or "Đánh Giá / Gửi Legit"
-        btn_emoji_str = c.get("button_emoji") or "✍️"
-        btn_style_str = (c.get("button_style") or "success").lower()
+        btn_label = str(c.get("button_label") or "Gửi Legit")[:80]
+        btn_emoji_str = str(c.get("button_emoji") or "").strip()
+        btn_style_str = str(c.get("button_style") or "secondary").lower()
 
         style_map = {
             "success": discord.ButtonStyle.success,
@@ -4517,12 +4732,8 @@ class OrderLegitRequestView(ui.View):
             "danger": discord.ButtonStyle.danger,
         }
         self.legit_button.label = btn_label
-        self.legit_button.style = style_map.get(btn_style_str, discord.ButtonStyle.success)
-
-        if btn_emoji_str:
-            parsed = parse_discord_emoji(btn_emoji_str, guild=guild)
-            if parsed:
-                self.legit_button.emoji = parsed
+        self.legit_button.style = style_map.get(btn_style_str, discord.ButtonStyle.secondary)
+        self.legit_button.emoji = parse_discord_emoji(btn_emoji_str, guild=guild) if btn_emoji_str else None
 
     def _extract_order_id(self, interaction: discord.Interaction) -> int:
         if not interaction.message:
@@ -4550,16 +4761,15 @@ class OrderLegitRequestView(ui.View):
         return raw_num
 
     @ui.button(
-        label="Đánh Giá / Gửi Legit",
-        style=discord.ButtonStyle.success,
+        label="Gửi Legit",
+        style=discord.ButtonStyle.secondary,
         custom_id="store:order_note_legit",
-        emoji="✍️",
         row=0,
     )
     async def legit_button(self, interaction: discord.Interaction, button: ui.Button):
         order_id = self._extract_order_id(interaction)
         if not order_id:
-            return await interaction.response.send_message("⚠️ Không đọc được mã đơn hàng.", ephemeral=True)
+            return await interaction.response.send_message("Không đọc được mã đơn hàng.", ephemeral=True)
 
         default_item = ""
         default_stars = 5
@@ -4573,7 +4783,7 @@ class OrderLegitRequestView(ui.View):
                     and not (interaction.guild and isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.manage_messages)
                 ):
                     return await interaction.response.send_message(
-                        f"⚠️ Chỉ khách hàng <@{row['customer_id']}> mới có thể bấm đánh giá biểu mẫu này!",
+                        f"Chỉ khách hàng <@{row['customer_id']}> mới có thể đánh giá.",
                         ephemeral=True,
                     )
                 default_item = row["item_name"] or ""
@@ -4586,20 +4796,20 @@ class OrderLegitRequestView(ui.View):
 
 
 class LegitPanelView(ui.View):
-    """Persistent View cho bảng >setuplegit."""
+    """Persistent View cho bảng .setuplegit (Lowkey)."""
     def __init__(self):
         super().__init__(timeout=None)
 
     @ui.button(
-        label="⭐ Gửi Đánh Giá Legit",
-        style=discord.ButtonStyle.success,
+        label="Gửi Legit",
+        style=discord.ButtonStyle.secondary,
         custom_id="store:legit_submit_btn",
     )
     async def submit_legit_btn(self, interaction: discord.Interaction, button: ui.Button):
         await interaction.response.send_modal(LegitFeedbackModal())
 
     @ui.button(
-        label="📊 Thống Kê Uy Tín",
+        label="Thống kê",
         style=discord.ButtonStyle.secondary,
         custom_id="store:legit_count_btn",
     )
@@ -4612,12 +4822,8 @@ class LegitPanelView(ui.View):
             ).fetchone()["oc"] or 0
 
         embed = discord.Embed(
-            title="📊 THỐNG KÊ UY TÍN STORE",
-            description=(
-                f"• **Tổng điểm Legit hiện tại:** `{total_cnt:,}`\n"
-                f"• **Tổng Bill đã hoàn thành:** `{order_cnt:,}`\n"
-                f"• **Trạng thái:** `Hoạt động 24/7 • Bảo hành uy tín`"
-            ),
+            title="Thống kê Legit",
+            description=f"Legit: **`{total_cnt:,}`** · Bill hoàn thành: **`{order_cnt:,}`**",
             color=COLOR_STORE,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -5271,25 +5477,28 @@ GIVEAWAY_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 DEFAULT_GIVEAWAY_CONFIG = {
     "font_style": "normal",
     "_font_style_options": "normal | bold_sans (𝗔𝗕𝗖) | small_caps (ᴀʙᴄ) | monospace (𝚊𝚋𝚌)",
-    "color": "#2B2D31",
-    "ended_color": "#57F287",
+    "color": "#1E1F22",
+    "ended_color": "#23A559",
+    "button_style": "secondary",
     "emojis": {
-        "header": "🎉",
-        "bullet": "•",
-        "prize": "🎁",
-        "winners": "🏆",
-        "host": "👤",
-        "time": "⏰",
-        "entries": "👥",
-        "button": "🎉",
+        "header": "",
+        "bullet": "·",
+        "prize": "",
+        "winners": "",
+        "host": "",
+        "time": "",
+        "entries": "",
+        "button": "",
     },
     "texts": {
-        "title": "GIVEAWAY",
-        "ended_title": "GIVEAWAY ĐÃ KẾT THÚC",
-        "reroll_title": "REROLL GIVEAWAY",
-        "button_label": "Tham Gia",
-        "footer": "Bấm nút Tham Gia bên dưới",
-        "claim_note": "Vui lòng tạo Ticket để nhận giải.",
+        "title": "Giveaway",
+        "ended_title": "Giveaway · Kết thúc",
+        "reroll_title": "Giveaway · Reroll",
+        "button_label": "Tham gia",
+        "body_template": "**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`",
+        "ended_template": "**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`",
+        "footer": "",
+        "claim_note": "Mở ticket để nhận giải.",
         "banner_url": "",
     },
 }
@@ -5371,57 +5580,61 @@ def build_giveaway_embed(
     is_ended: bool = False,
     winner_ids: Optional[list[int]] = None,
 ) -> discord.Embed:
-    """Tạo Embed Giveaway tối giản, đồng bộ Font + Emoji từ config/giveaway_config.json."""
+    """Tạo Embed Giveaway Basic Lowkey, hỗ trợ Template tự do + Custom Emoji từ config/giveaway_config.json."""
     cfg = load_giveaway_config()
     font_style = cfg.get("font_style", "normal")
     em = cfg.get("emojis", {})
     tx = cfg.get("texts", {})
+    re_em = lambda s: replace_custom_emoji_shortcodes(guild, str(s or ""))
 
-    def _e(key: str, default_val: str) -> str:
-        raw_e = em.get(key, default_val)
-        return replace_custom_emoji_shortcodes(guild, str(raw_e))
+    def _e(key: str) -> str:
+        return re_em(em.get(key, "")).strip()
 
-    e_head = _e("header", "🎉")
-    e_bul = _e("bullet", "•")
-    e_prize = _e("prize", "🎁")
-    e_win = _e("winners", "🏆")
-    e_host = _e("host", "👤")
-    e_time = _e("time", "⏰")
-    e_entries = _e("entries", "👥")
+    e_head = _e("header")
+    prize_formatted = re_em(prize)
+    raw_title = (tx.get("ended_title") or "Giveaway · Kết thúc") if is_ended else (tx.get("title") or "Giveaway")
+    styled_title = apply_giveaway_font(re_em(raw_title), font_style)
+    color_val = _parse_hex_color(cfg.get("ended_color" if is_ended else "color", "#1E1F22"), COLOR_STORE)
 
-    prize_formatted = replace_custom_emoji_shortcodes(guild, prize)
-    raw_title = tx.get("ended_title", "GIVEAWAY ĐÃ KẾT THÚC") if is_ended else tx.get("title", "GIVEAWAY")
-    styled_title = apply_giveaway_font(raw_title, font_style)
-    color_val = _parse_hex_color(cfg.get("ended_color" if is_ended else "color", "#2B2D31"), COLOR_STORE)
+    win_str = ", ".join(f"<@{uid}>" for uid in (winner_ids or [])) if winner_ids else "`Không có`"
+    claim_note = re_em(tx.get("claim_note", "")).strip()
+    tpl_vars = {
+        "prize": prize_formatted,
+        "winners": winners_count,
+        "host": f"<@{host_id}>",
+        "end_time": f"<t:{end_ts}:R>",
+        "end_date": f"<t:{end_ts}:F>",
+        "entries": entries_count,
+        "winner_mentions": win_str,
+        "claim_note": claim_note,
+        "bullet": _e("bullet") or "·",
+        "prize_emoji": _e("prize"),
+        "winners_emoji": _e("winners"),
+        "host_emoji": _e("host"),
+        "time_emoji": _e("time"),
+        "entries_emoji": _e("entries"),
+    }
 
     if not is_ended:
-        desc = (
-            f"**{prize_formatted}**\n"
-            f"Giải: `{winners_count}` · Host: <@{host_id}>\n"
-            f"Hết hạn: <t:{end_ts}:R> · Tham gia: `{entries_count}`"
-        )
+        tpl = str(tx.get("body_template") or "").strip() or "**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`"
+        desc = re_em(_render_safe_template(tpl, tpl_vars)).strip()
     else:
-        win_str = ", ".join(f"<@{uid}>" for uid in winner_ids) if winner_ids else "`Không có`"
-        claim_note = (tx.get("claim_note") or "").strip()
-        lines = [
-            f"**{prize_formatted}**",
-            f"Trúng: {win_str} · Tham gia: `{entries_count}`",
-        ]
-        if claim_note:
-            lines.append(claim_note)
-        desc = "\n".join(lines)
+        tpl = str(tx.get("ended_template") or "").strip() or "**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`"
+        desc = re_em(_render_safe_template(tpl, tpl_vars)).strip()
+        if claim_note and "{claim_note}" not in tpl:
+            desc = f"{desc}\n{claim_note}".strip()
 
     embed = discord.Embed(
-        title=f"{e_head} {styled_title}".strip(),
-        description=desc,
+        title=f"{e_head} {styled_title}".strip()[:256],
+        description=desc[:4096],
         color=color_val,
     )
     banner_url = (tx.get("banner_url") or "").strip()
-    if banner_url.startswith("http"):
+    if banner_url.startswith(("http://", "https://")):
         embed.set_image(url=banner_url)
-    footer_text = tx.get("footer", "Bấm nút Tham Gia bên dưới")
+    footer_text = str(tx.get("footer") or "").strip()
     if footer_text:
-        embed.set_footer(text=apply_giveaway_font(footer_text, font_style))
+        embed.set_footer(text=apply_giveaway_font(footer_text, font_style)[:2048])
     return embed
 
 
@@ -5444,21 +5657,24 @@ def _serialize_winner_ids(uids: list[int]) -> str:
 
 
 class GiveawayView(ui.View):
-    """Persistent View cho các sự kiện Giveaway: Đọc động emoji (hỗ trợ custom server) & label."""
+    """Persistent View cho Giveaway Lowkey: Hỗ trợ bỏ trống emoji hoặc gắn Custom Server Emoji + Style nút."""
     def __init__(self, guild: Optional[discord.Guild] = None):
         super().__init__(timeout=None)
         cfg = load_giveaway_config()
-        btn_label = cfg.get("texts", {}).get("button_label", "Tham Gia") or "Tham Gia"
-        btn_emoji = cfg.get("emojis", {}).get("button", "🎉") or "🎉"
-        em = parse_discord_emoji(btn_emoji, guild)
-        if em:
-            self.enter_giveaway.emoji = em
-            self.enter_giveaway.label = btn_label
-        else:
-            self.enter_giveaway.label = f"{btn_emoji} {btn_label}".strip()
+        btn_label = str(cfg.get("texts", {}).get("button_label") or "Tham gia")[:80]
+        btn_emoji = str(cfg.get("emojis", {}).get("button") or "").strip()
+        style_map = {
+            "secondary": discord.ButtonStyle.secondary,
+            "primary": discord.ButtonStyle.primary,
+            "success": discord.ButtonStyle.success,
+            "danger": discord.ButtonStyle.danger,
+        }
+        self.enter_giveaway.style = style_map.get(str(cfg.get("button_style") or "secondary").lower(), discord.ButtonStyle.secondary)
+        self.enter_giveaway.label = btn_label
+        self.enter_giveaway.emoji = parse_discord_emoji(btn_emoji, guild) if btn_emoji else None
 
     @ui.button(
-        label="🎉 Tham Gia",
+        label="Tham gia",
         style=discord.ButtonStyle.secondary,
         custom_id="store:giveaway_enter",
     )
@@ -5634,6 +5850,269 @@ def get_user_total_spent(guild_id: int, user_id: int) -> tuple[int, int]:
         if row:
             return int(row["s"] or 0), int(row["c"] or 0)
         return 0, 0
+
+
+def set_user_spending_exact(
+    guild_id: int,
+    user_id: int,
+    total_spent: int,
+    orders_count: int = 1,
+    staff_id: int = 0,
+    item_label: str = "Khôi phục Top Chi Tiêu",
+) -> tuple[int, int]:
+    """Đặt chính xác tổng chi tiêu & số đơn của 1 thành viên (tương thích 100% với .topspent / .vip / .doanhthu)."""
+    safe_spent = max(0, int(total_spent or 0))
+    safe_orders = max(1, min(200, int(orders_count or 1))) if safe_spent > 0 else 0
+    now_dt = datetime.now(VN_TZ)
+    now_str = now_dt.strftime("%H:%M %d/%m/%Y")
+    day_str = now_dt.strftime("%Y-%m-%d")
+    month_str = now_dt.strftime("%Y-%m")
+    actor = int(staff_id or BOT_OWNER_ID or 0)
+
+    with get_db() as conn:
+        conn.execute("DELETE FROM sales_orders WHERE guild_id = ? AND customer_id = ?", (guild_id, user_id))
+        conn.execute("DELETE FROM store_revenues WHERE guild_id = ? AND customer_id = ?", (guild_id, user_id))
+        if safe_spent > 0:
+            n = min(safe_orders, safe_spent)
+            base = safe_spent // n
+            rem = safe_spent % n
+            rows = [
+                (guild_id, actor, user_id, base + (1 if i < rem else 0), item_label[:120], now_str, day_str, month_str)
+                for i in range(n)
+            ]
+            conn.executemany(
+                """
+                INSERT INTO sales_orders (guild_id, staff_id, customer_id, amount, item, created_at, day_str, month_str)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+        conn.commit()
+    return get_user_total_spent(guild_id, user_id)
+
+
+def get_guild_spending_leaderboard(guild: discord.Guild) -> list[dict]:
+    """Lấy toàn bộ bảng xếp hạng Top Chi Tiêu kèm tên/ID dạng string cho Web Dashboard."""
+    rows, _, _, _ = _fetch_leaderboard_data(guild.id, "spent")
+    out = []
+    for idx, r in enumerate(rows, 1):
+        uid = int(r["user_id"])
+        mem = guild.get_member(uid)
+        out.append({
+            "rank": idx,
+            "user_id": str(uid),
+            "display_name": mem.display_name if mem else f"User {uid}",
+            "username": mem.name if mem else "",
+            "in_guild": mem is not None,
+            "total_spent": int(r["val"] or 0),
+            "orders": int(r["extra"] or 0),
+        })
+    return out
+
+
+def _norm_member_str(s: str) -> str:
+    raw = unicodedata.normalize("NFKC", str(s or "")).strip()
+    if raw.startswith("@"):
+        raw = raw[1:].strip()
+    return re.sub(r"\s+", " ", raw).lower()
+
+
+def _match_member_for_restore(guild: discord.Guild, entry: dict, used_ids: set[int]) -> tuple[int, str, str]:
+    """Khớp 1 dòng Top Chi Tiêu vào Discord member thật theo ID -> exact display/nick/global/name -> ký tự đặc biệt -> substring."""
+    raw_uid = str(entry.get("user_id") or "").strip()
+    m_id = re.search(r"\b(\d{15,22})\b", raw_uid) or re.search(r"<@!?(\d{15,22})>", str(entry.get("name") or ""))
+    if m_id:
+        uid = int(m_id.group(1))
+        mem = guild.get_member(uid)
+        return uid, (mem.display_name if mem else f"<@{uid}>"), "exact_id"
+
+    q_raw = str(entry.get("name") or "").strip()
+    if q_raw.startswith("@"):
+        q_raw = q_raw[1:].strip()
+    q_norm = _norm_member_str(q_raw)
+
+    members = [m for m in guild.members if not m.bot and m.id not in used_ids]
+
+    # 1. Khớp ký tự tượng hình Ai Cập / sói (VD: 𓃠 / 𓃢 / 🐺)
+    if entry.get("hieroglyph_wolf"):
+        for m in members:
+            dn = m.display_name or ""
+            if any((0x13000 <= ord(ch) <= 0x1342F) or ch in ("🐺", "🦊", "🐕", "🐾") for ch in dn):
+                return m.id, m.display_name, "hieroglyph_wolf"
+        fb = int(entry.get("fallback_user_id") or 0)
+        if fb:
+            mem = guild.get_member(fb)
+            return fb, (mem.display_name if mem else f"<@{fb}>"), "fallback_db_id"
+
+    if not q_norm:
+        return 0, "", "empty"
+
+    # 2. Khớp tuyệt đối display_name / nick / global_name / username
+    for attr in ("display_name", "nick", "global_name", "name"):
+        for m in members:
+            val = getattr(m, attr, None)
+            if val and _norm_member_str(val) == q_norm:
+                return m.id, m.display_name, f"exact_{attr}"
+
+    # 3. Khớp sau khi bỏ ký tự dấu câu đầu/cuối
+    q_alnum = re.sub(r"[^\w\u00C0-\u1EF9\u3040-\u30FF\u4E00-\u9FFF]+", "", q_norm)
+    if len(q_alnum) >= 2:
+        alnum_hits = []
+        for m in members:
+            for attr in ("display_name", "nick", "global_name", "name"):
+                val = getattr(m, attr, None)
+                if val and re.sub(r"[^\w\u00C0-\u1EF9\u3040-\u30FF\u4E00-\u9FFF]+", "", _norm_member_str(val)) == q_alnum:
+                    alnum_hits.append(m)
+                    break
+        if len(alnum_hits) == 1:
+            return alnum_hits[0].id, alnum_hits[0].display_name, "norm_alnum"
+
+    # 4. Khớp chứa chuỗi duy nhất (substring) nếu tên đủ rõ (>= 2 ký tự)
+    if len(q_norm) >= 2:
+        sub_hits = []
+        for m in members:
+            hay = " ".join(
+                _norm_member_str(getattr(m, a, "") or "")
+                for a in ("display_name", "nick", "global_name", "name")
+            )
+            if q_norm in hay:
+                sub_hits.append(m)
+        if len(sub_hits) == 1:
+            return sub_hits[0].id, sub_hits[0].display_name, "substring"
+
+    # 5. Fallback ID từ DB cũ nếu có
+    fb = int(entry.get("fallback_user_id") or 0)
+    if fb and fb not in used_ids:
+        mem = guild.get_member(fb)
+        return fb, (mem.display_name if mem else f"<@{fb}>"), "fallback_id"
+
+    return 0, "", "unmatched"
+
+
+async def bulk_restore_spending(
+    guild: discord.Guild,
+    entries: list[dict],
+    staff_id: int = 0,
+    upgrade_vip: bool = False,
+) -> dict:
+    """Khôi phục hàng loạt Top Chi Tiêu cho 1 server bằng cách khớp trực tiếp danh sách thành viên thật."""
+    if not getattr(guild, "chunked", True):
+        try:
+            await asyncio.wait_for(guild.chunk(cache=True), timeout=15.0)
+        except Exception:
+            pass
+
+    used_ids: set[int] = set()
+    matched: list[dict] = []
+    unmatched: list[dict] = []
+
+    for entry in entries:
+        amt = int(entry.get("amount") or 0)
+        orders = max(1, int(entry.get("orders") or 1))
+        if amt <= 0:
+            continue
+        uid, label, method = _match_member_for_restore(guild, entry, used_ids)
+        if not uid:
+            unmatched.append({"name": entry.get("name", ""), "amount": amt, "orders": orders})
+            continue
+        used_ids.add(uid)
+        final_amt, final_orders = set_user_spending_exact(
+            guild.id, uid, amt, orders, staff_id=staff_id or BOT_OWNER_ID, item_label="Khôi phục Top Chi Tiêu"
+        )
+        if upgrade_vip:
+            mem = guild.get_member(uid)
+            if mem:
+                try:
+                    await check_and_upgrade_vip_role(guild, mem, notify_channel=None)
+                except Exception:
+                    pass
+        matched.append({
+            "name": entry.get("name", label),
+            "matched_name": label,
+            "user_id": str(uid),
+            "amount": final_amt,
+            "orders": final_orders,
+            "method": method,
+        })
+
+    return {
+        "guild_id": str(guild.id),
+        "guild_name": guild.name,
+        "ok_count": len(matched),
+        "total": len(matched) + len(unmatched),
+        "matched": matched,
+        "unmatched": unmatched,
+    }
+
+
+async def _run_pending_top_restore():
+    """Chạy đúng 1 lần khi có file data/pending_top_restore.json trên host rồi tự xóa file."""
+    pending_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "pending_top_restore.json")
+    if not os.path.exists(pending_file):
+        return
+    try:
+        await asyncio.sleep(2.0)
+        with open(pending_file, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        entries = payload.get("entries") or []
+        target_gids = {int(x) for x in (payload.get("target_guild_ids") or []) if str(x).isdigit()}
+        target_kws = [str(k).lower() for k in (payload.get("target_keywords") or []) if k]
+        upgrade_vip = bool(payload.get("upgrade_vip", False))
+
+        if not entries or not bot.guilds:
+            return
+
+        # Chọn chính xác guild chứa các thành viên trong ảnh Top Chi Tiêu
+        best_guild = None
+        best_score = -1
+        for g in bot.guilds:
+            if not getattr(g, "chunked", True):
+                try:
+                    await asyncio.wait_for(g.chunk(cache=True), timeout=12.0)
+                except Exception:
+                    pass
+            used: set[int] = set()
+            hits = 0
+            for e in entries:
+                uid, _, meth = _match_member_for_restore(g, e, used)
+                if uid and meth not in ("exact_id", "fallback_db_id", "fallback_id"):
+                    hits += 1
+                    used.add(uid)
+            bonus = 0
+            if g.id in target_gids:
+                bonus += 3
+            g_low = (g.name or "").lower()
+            if any(kw in g_low for kw in target_kws):
+                bonus += 4
+            score = hits * 10 + bonus
+            print(f"🔎 [TOP RESTORE] Quét server '{g.name}' (ID: {g.id}, {len(g.members)} mem): khớp {hits}/{len(entries)} tên (score={score})")
+            if score > best_score:
+                best_score = score
+                best_guild = g
+
+        if not best_guild:
+            return
+
+        report = await bulk_restore_spending(best_guild, entries, staff_id=BOT_OWNER_ID, upgrade_vip=upgrade_vip)
+        print(f"💎 [TOP RESTORE] Đã khôi phục {report['ok_count']}/{report['total']} thành viên vào '{best_guild.name}' (ID: {best_guild.id}):")
+        for idx, m in enumerate(report["matched"], 1):
+            print(f"   #{idx:02d} {m['name']} -> {m['matched_name']} ({m['user_id']}) : {format_vnd(m['amount'])} ({m['orders']} đơn) [{m['method']}]")
+        if report["unmatched"]:
+            print(f"⚠️ [TOP RESTORE] Chưa khớp {len(report['unmatched'])} mục: {report['unmatched']}")
+
+        try:
+            report_path = os.path.join(os.path.dirname(pending_file), "last_top_restore_report.json")
+            with open(report_path, "w", encoding="utf-8") as rf:
+                json.dump(report, rf, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+        try:
+            os.remove(pending_file)
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"⚠️ [TOP RESTORE] Lỗi khôi phục: {e}")
 
 
 def make_spending_progress_bar(current: int, target: int, length: int = 10) -> str:
@@ -6120,6 +6599,7 @@ async def on_ready():
     if not webserver_started:
         webserver_started = True
         bot.loop.create_task(start_webserver())
+        bot.loop.create_task(_run_pending_top_restore())
 
     await bot.change_presence(
         activity=discord.Activity(
@@ -6995,28 +7475,19 @@ async def cmd_setuplegit(ctx: commands.Context, channel: discord.TextChannel = N
 
     target_channel = channel or ctx.channel
     if initial_count is not None:
-        get_guild_settings(ctx.guild.id)
-        with get_db() as conn:
-            current_db_rows = conn.execute(
-                "SELECT COUNT(*) FROM legit_feedbacks WHERE guild_id = ?",
-                (ctx.guild.id,),
-            ).fetchone()[0]
-            new_base = max(0, int(initial_count) - int(current_db_rows or 0))
-            conn.execute(
-                "UPDATE store_settings SET legit_base_count = ? WHERE guild_id = ?",
-                (new_base, ctx.guild.id),
-            )
-            conn.commit()
+        set_total_legit_count(ctx.guild.id, int(initial_count))
+    else:
+        await sync_observed_legit_count(ctx.guild, target_channel)
 
     await send_or_bump_legit_panel(ctx.guild, target_channel)
     total_cnt = get_total_legit_count(ctx.guild.id)
 
     embed = discord.Embed(
-        title="✅ ĐÃ CÀI ĐẶT KÊNH LEGIT TỰ ĐỘNG",
+        title="Đã cài kênh Legit",
         description=(
-            f"• **Kênh nhận đánh giá Legit:** {target_channel.mention}\n"
-            f"• **Tên kênh tự động:** `✨・『✅』｜Legit・{total_cnt}`\n"
-            f"• **Đổi số Legit hiện tại:** `.setlegitcount <số>` (VD: `.setlegitcount 612`)"
+            f"Kênh: {target_channel.mention}\n"
+            f"Số Legit hiện tại: **`#{total_cnt}`**\n"
+            f"Chỉnh số: `.setlegitcount <số>` hoặc trên Dashboard."
         ),
         color=COLOR_STORE,
     )
@@ -8475,27 +8946,14 @@ async def cmd_done(ctx: commands.Context, first_arg: str = None, *, rest_args: s
 @commands.has_permissions(manage_channels=True)
 async def cmd_setlegitcount(ctx: commands.Context, target_total: int):
     """
-    Cài đặt số tổng Legit hiện tại của Server (VD: .setlegitcount 612)
-    và lập tức cập nhật tên kênh Legit thành `✨・『✅』｜Legit・612`.
+    Cài đặt chính xác số tổng Legit hiện tại của Server (hỗ trợ cả tăng lẫn giảm)
+    và cập nhật tên kênh Legit giữ nguyên font chữ số gốc.
     """
-    get_guild_settings(ctx.guild.id)
-    with get_db() as conn:
-        current_db_rows = conn.execute(
-            "SELECT COUNT(*) FROM legit_feedbacks WHERE guild_id = ?",
-            (ctx.guild.id,),
-        ).fetchone()[0]
-        new_base = max(0, int(target_total) - int(current_db_rows or 0))
-        conn.execute(
-            "UPDATE store_settings SET legit_base_count = ? WHERE guild_id = ?",
-            (new_base, ctx.guild.id),
-        )
-        conn.commit()
-
-    new_ch_name = await update_legit_channel_counter(ctx.guild)
+    final_total = set_total_legit_count(ctx.guild.id, int(target_total))
+    new_ch_name = await update_legit_channel_counter(ctx.guild, force=True)
     await ctx.reply(
-        f"✅ Đã đồng bộ tổng số Legit của Server thành **`{target_total}`** "
-        f"(Tên kênh Legit: `{new_ch_name or f'✨・『✅』｜Legit・{target_total}'}`). "
-        f"Từ giờ mỗi khi có đánh giá mới, số trên tên kênh sẽ tự động `+1`!"
+        f"Đã đặt số Legit thành **`#{final_total}`**"
+        + (f" · Kênh: `{new_ch_name}`" if new_ch_name else "")
     )
 
 

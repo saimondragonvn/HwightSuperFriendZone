@@ -2,6 +2,7 @@
   "font_style": "normal",
   "color": "#1E1F22",
   "ended_color": "#23A559",
+  "button_style": "secondary",
   "emojis": {
     "header": "",
     "bullet": "·",
@@ -14,11 +15,13 @@
   },
   "texts": {
     "title": "Giveaway",
-    "ended_title": "Kết thúc",
-    "reroll_title": "Reroll",
+    "ended_title": "Giveaway · Kết thúc",
+    "reroll_title": "Giveaway · Reroll",
     "button_label": "Tham gia",
+    "body_template": "**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`",
+    "ended_template": "**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`",
     "footer": "",
-    "claim_note": "Mở ticket để nhận.",
+    "claim_note": "Mở ticket để nhận giải.",
     "banner_url": ""
   }
 }

@@ -853,6 +853,104 @@ def _read_channel_settings(bot: commands.Bot, guild: discord.Guild) -> Dict[str,
     return out
 
 
+_EMOJI_CACHE: Dict[int, tuple[float, List[dict], List[dict]]] = {}
+
+
+def _serialize_emoji(e, guild_label: str = "") -> dict:
+    anim = bool(getattr(e, "animated", False))
+    eid = str(getattr(e, "id", ""))
+    name = str(getattr(e, "name", "") or "emoji")
+    code = f"<{'a' if anim else ''}:{name}:{eid}>"
+    ext = "gif" if anim else "png"
+    url = str(getattr(e, "url", "") or f"https://cdn.discordapp.com/emojis/{eid}.{ext}")
+    return {
+        "id": eid,
+        "name": name,
+        "animated": anim,
+        "code": code,
+        "url": url,
+        "guild": guild_label,
+    }
+
+
+async def _collect_full_emojis(bot: commands.Bot, g: discord.Guild, force_refresh: bool = False) -> tuple[List[dict], List[dict]]:
+    """Lấy FULL 100% Emoji của server (fetch trực tiếp từ Discord API, không cắt 120/150) + App Emojis + Server khác."""
+    now = time.time()
+    cached = _EMOJI_CACHE.get(g.id)
+    if not force_refresh and cached and (now - cached[0]) < 120:
+        return cached[1], cached[2]
+
+    guild_emojis_raw = list(getattr(g, "emojis", []) or [])
+    if hasattr(g, "fetch_emojis"):
+        try:
+            fetched = await g.fetch_emojis()
+            if fetched is not None:
+                guild_emojis_raw = list(fetched)
+        except Exception:
+            pass
+
+    guild_emojis: List[dict] = []
+    seen_ids = set()
+    for e in guild_emojis_raw:
+        if getattr(e, "available", True) is False:
+            continue
+        eid = str(getattr(e, "id", ""))
+        if not eid or eid in seen_ids:
+            continue
+        seen_ids.add(eid)
+        guild_emojis.append(_serialize_emoji(e, g.name))
+    guild_emojis.sort(key=lambda x: x["name"].lower())
+
+    extra_emojis: List[dict] = []
+    # 1. Application Emojis của Bot (Discord cho phép tới 2.000 emoji riêng của App Bot)
+    if bot and hasattr(bot, "fetch_application_emojis"):
+        try:
+            app_emjs = await bot.fetch_application_emojis()
+            for e in (app_emjs or []):
+                eid = str(getattr(e, "id", ""))
+                if not eid or eid in seen_ids:
+                    continue
+                seen_ids.add(eid)
+                extra_emojis.append(_serialize_emoji(e, "Bot App"))
+        except Exception:
+            pass
+
+    # 2. Toàn bộ Emoji từ các server khác mà Bot đang ở trong (KHÔNG cắt [:150])
+    if bot and getattr(bot, "guilds", None):
+        for og in bot.guilds:
+            if og.id == g.id:
+                continue
+            og_raw = list(getattr(og, "emojis", []) or [])
+            if force_refresh and hasattr(og, "fetch_emojis"):
+                try:
+                    fetched_og = await og.fetch_emojis()
+                    if fetched_og is not None:
+                        og_raw = list(fetched_og)
+                except Exception:
+                    pass
+            for e in og_raw:
+                if getattr(e, "available", True) is False:
+                    continue
+                eid = str(getattr(e, "id", ""))
+                if not eid or eid in seen_ids:
+                    continue
+                seen_ids.add(eid)
+                extra_emojis.append(_serialize_emoji(e, og.name))
+    elif bot and getattr(bot, "emojis", None):
+        for e in bot.emojis:
+            if getattr(e, "available", True) is False:
+                continue
+            eid = str(getattr(e, "id", ""))
+            if not eid or eid in seen_ids:
+                continue
+            seen_ids.add(eid)
+            extra_emojis.append(_serialize_emoji(e, e.guild.name if getattr(e, "guild", None) else ""))
+
+    extra_emojis.sort(key=lambda x: (x["guild"].lower(), x["name"].lower()))
+    _EMOJI_CACHE[g.id] = (now, guild_emojis, extra_emojis)
+    return guild_emojis, extra_emojis
+
+
 async def h_guild(request: web.Request):
     g = _guild(request)
     bot = _bot(request)
@@ -860,20 +958,30 @@ async def h_guild(request: web.Request):
         g.text_channels,
         key=lambda c: ((c.category.position if c.category else -1), c.position),
     )
-    guild_emoji_ids = {e.id for e in g.emojis if e.available}
-    extra_emojis = []
-    if bot and getattr(bot, "emojis", None):
-        for e in bot.emojis:
-            if e.available and e.id not in guild_emoji_ids:
-                extra_emojis.append({"id": str(e.id), "name": e.name, "animated": e.animated, "code": str(e), "url": str(e.url), "guild": e.guild.name if e.guild else ""})
+    force_refresh = request.query.get("refresh") in ("1", "true", "yes")
+    guild_emojis, extra_emojis = await _collect_full_emojis(bot, g, force_refresh=force_refresh)
     return web.json_response({
         "ok": True,
         "channels": [{"id": str(c.id), "name": c.name, "category": c.category.name if c.category else ""} for c in chans],
-        "emojis": [{"id": str(e.id), "name": e.name, "animated": e.animated, "code": str(e), "url": str(e.url)} for e in g.emojis if e.available],
-        "extra_emojis": extra_emojis[:150],
+        "emojis": guild_emojis,
+        "extra_emojis": extra_emojis,
+        "emoji_counts": {"guild": len(guild_emojis), "extra": len(extra_emojis)},
         "roles": [{"id": str(r.id), "name": r.name, "color": str(r.color)} for r in sorted(g.roles, key=lambda x: x.position, reverse=True) if not r.is_default()],
         "settings": _read_channel_settings(bot, g),
         "welcome": _extras().get_welcome(g.id),
+    })
+
+
+async def h_guild_emojis(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    force_refresh = request.query.get("refresh") in ("1", "true", "yes")
+    guild_emojis, extra_emojis = await _collect_full_emojis(bot, g, force_refresh=force_refresh)
+    return web.json_response({
+        "ok": True,
+        "emojis": guild_emojis,
+        "extra_emojis": extra_emojis,
+        "emoji_counts": {"guild": len(guild_emojis), "extra": len(extra_emojis)},
     })
 
 
@@ -1223,6 +1331,114 @@ async def h_donate_delete(request: web.Request):
         except Exception:
             pass
     return web.json_response({"ok": True, "deleted": deleted})
+
+
+# ---------- TOP SPENDING / VIP LEADERBOARD API ----------
+def _parse_bulk_spending_lines(raw_text: str) -> List[dict]:
+    entries: List[dict] = []
+    for line in (raw_text or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        # Dạng pipe: @name | 689000 | 23
+        if "|" in s:
+            parts = [p.strip() for p in s.split("|")]
+            if len(parts) >= 2:
+                name = parts[0]
+                amt_digits = re.sub(r"[^\d]", "", parts[1])
+                ord_digits = re.sub(r"[^\d]", "", parts[2]) if len(parts) >= 3 else "1"
+                if amt_digits:
+                    entries.append({"name": name, "amount": int(amt_digits), "orders": max(1, int(ord_digits or 1))})
+                continue
+        # Dạng copy từ Discord: #04 @qle • 💎 175.000 VNĐ (4 đơn)
+        m = re.search(r"(.+?)[•·\-]\s*.*?(\d[\d.,]+)\s*(?:vnđ|vnd|đ)?(?:\s*\((\d+)\s*đơn\))?", s, re.IGNORECASE)
+        if m:
+            raw_name = re.sub(r"^(?:#\d+|🥇|🥈|🥉)\s*", "", m.group(1)).strip()
+            amt = int(re.sub(r"[^\d]", "", m.group(2)) or 0)
+            orders = int(m.group(3) or 1)
+            if raw_name and amt > 0:
+                entries.append({"name": raw_name, "amount": amt, "orders": max(1, orders)})
+    return entries
+
+
+async def h_spending_get(request: web.Request):
+    g = _guild(request)
+    h = _helpers(_bot(request))
+    fn = h.get("get_guild_spending_leaderboard")
+    lb = fn(g) if fn else []
+    members = []
+    for m in sorted((x for x in getattr(g, "members", []) if not getattr(x, "bot", False)), key=lambda x: x.display_name.lower())[:400]:
+        members.append({"id": str(m.id), "display_name": m.display_name, "username": m.name})
+    total_spent = sum(int(x.get("total_spent") or 0) for x in lb)
+    total_orders = sum(int(x.get("orders") or 0) for x in lb)
+    return web.json_response({
+        "ok": True,
+        "leaderboard": lb,
+        "members": members,
+        "summary": {"total_members": len(lb), "total_spent": total_spent, "total_orders": total_orders},
+    })
+
+
+async def h_spending_set(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    fn = h.get("set_user_spending_exact")
+    if not fn:
+        return _err("Chức năng Top Chi Tiêu chưa sẵn sàng")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    uid_raw = re.sub(r"\D+", "", str(body.get("user_id") or ""))
+    if not uid_raw:
+        return _err("Thiếu User ID thành viên")
+    uid = int(uid_raw)
+    try:
+        amt = max(0, int(re.sub(r"[^\d]", "", str(body.get("amount") or "0")) or 0))
+        orders = max(1, int(body.get("orders") or 1)) if amt > 0 else 0
+    except Exception:
+        return _err("Số tiền / số đơn không hợp lệ")
+    final_amt, final_orders = fn(g.id, uid, amt, orders, staff_id=OWNER_ID)
+    if body.get("upgrade_vip") and amt > 0:
+        mem = g.get_member(uid)
+        if mem:
+            try:
+                from bot import check_and_upgrade_vip_role
+                await check_and_upgrade_vip_role(g, mem, notify_channel=None)
+            except Exception:
+                pass
+    return web.json_response({"ok": True, "user_id": str(uid), "total_spent": final_amt, "orders": final_orders})
+
+
+async def h_spending_bulk(request: web.Request):
+    g = _guild(request)
+    h = _helpers(_bot(request))
+    fn = h.get("bulk_restore_spending")
+    if not fn:
+        return _err("Chức năng khôi phục hàng loạt chưa sẵn sàng")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    entries = body.get("entries")
+    if not isinstance(entries, list):
+        entries = _parse_bulk_spending_lines(str(body.get("raw_text") or ""))
+    if not entries:
+        return _err("Không có dòng dữ liệu hợp lệ (VD: @ten | 175000 | 4)")
+    report = await fn(g, entries, staff_id=OWNER_ID, upgrade_vip=bool(body.get("upgrade_vip", False)))
+    return web.json_response({"ok": True, **report})
+
+
+async def h_spending_delete(request: web.Request):
+    g = _guild(request)
+    h = _helpers(_bot(request))
+    fn = h.get("set_user_spending_exact")
+    uid_raw = request.match_info.get("uid", "")
+    if not uid_raw.isdigit() or not fn:
+        return _err("User ID không hợp lệ")
+    fn(g.id, int(uid_raw), 0, 0, staff_id=OWNER_ID)
+    return web.json_response({"ok": True})
 
 
 # ---------- PRODUCTS CRUD API ----------
@@ -1778,17 +1994,93 @@ async def h_legit_test_send(request: web.Request):
     channel = await resolve_channel(guild, cid)
     if not channel:
         return _err("Không tìm thấy kênh")
-    embed = h["build_lg_request_embed"](
-        guild=guild, order_id=9999, bill_no=9999,
-        customer_id=bot.user.id if bot.user else 0,
-        staff_id=bot.user.id if bot.user else 0,
-        item_name="Test Item", selected_stars=5,
-    )
+    kind = str(body.get("kind") or "request").strip().lower()
+    uid = bot.user.id if bot.user else 0
     try:
-        msg = await channel.send(embed=embed, view=h["OrderLegitRequestView"](guild=guild))
+        if kind == "review" and h.get("build_customer_review_embed"):
+            cur_no = h["get_total_legit_count"](guild.id) if h.get("get_total_legit_count") else 1
+            embed = h["build_customer_review_embed"](
+                guild=guild,
+                customer_id=uid,
+                staff_id_or_text=uid,
+                item_name=str(body.get("item_name") or "Nitro / Orb"),
+                stars=5,
+                comment_text=str(body.get("comment") or "Nhanh gọn, uy tín."),
+                legit_no=cur_no,
+                bill_no=99,
+            )
+            msg = await channel.send(embed=embed)
+        else:
+            embed = h["build_lg_request_embed"](
+                guild=guild, order_id=9999, bill_no=9999,
+                customer_id=uid,
+                staff_id=uid,
+                item_name=str(body.get("item_name") or "Nitro / Orb"), selected_stars=5,
+            )
+            msg = await channel.send(embed=embed, view=h["OrderLegitRequestView"](guild=guild))
         return web.json_response({"ok": True, "url": msg.jump_url})
     except Exception as e:
         return _err(f"Lỗi: {e}")
+
+
+async def h_legit_status(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    settings = h["get_guild_settings"](g.id)
+    total = h["get_total_legit_count"](g.id) if h.get("get_total_legit_count") else 0
+    legit_ch_id = int(settings.get("legit_channel_id") or 0)
+    ch = g.get_channel(legit_ch_id) if legit_ch_id else None
+    ch_num = None
+    if ch and h.get("parse_trailing_legit_number"):
+        ch_num = h["parse_trailing_legit_number"](ch.name)
+    return web.json_response({
+        "ok": True,
+        "total_legits": total,
+        "legit_channel_id": str(legit_ch_id),
+        "channel_name": ch.name if ch else "",
+        "channel_number": ch_num,
+    })
+
+
+async def h_legit_sync(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    mode = str(body.get("mode") or "sync").strip().lower()
+    rename = body.get("rename_channel", True) is not False
+
+    if mode == "set":
+        try:
+            target = max(0, int(body.get("total")))
+        except Exception:
+            return _err("Số Legit không hợp lệ")
+        if not h.get("set_total_legit_count"):
+            return _err("Chưa hỗ trợ đặt số Legit")
+        total = h["set_total_legit_count"](g.id, target)
+        renamed = None
+        if rename and h.get("update_legit_channel_counter"):
+            renamed = await h["update_legit_channel_counter"](g, None, force=True)
+        return web.json_response({"ok": True, "total_legits": total, "renamed": renamed})
+
+    # mode == "sync": đọc số mới nhất từ tên kênh + 30 tin nhắn gần nhất (cả Hwight-ORB lẫn bot này)
+    if not h.get("sync_observed_legit_count"):
+        return _err("Chưa hỗ trợ đồng bộ kênh Legit")
+    total, observed_name, observed_msgs = await h["sync_observed_legit_count"](g, None)
+    renamed = None
+    if rename and h.get("update_legit_channel_counter"):
+        renamed = await h["update_legit_channel_counter"](g, None, force=False)
+    return web.json_response({
+        "ok": True,
+        "total_legits": total,
+        "observed_channel": observed_name,
+        "observed_messages": observed_msgs,
+        "renamed": renamed,
+    })
 
 
 async def h_bill_config_get(request: web.Request):
@@ -2070,6 +2362,12 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_post("/api/guild/{gid}/donate/manual", h_donate_manual)
     r.add_delete("/api/guild/{gid}/donate/{did}", h_donate_delete)
 
+    # Top Spending / VIP Leaderboard Restore & Management
+    r.add_get("/api/guild/{gid}/spending", h_spending_get)
+    r.add_post("/api/guild/{gid}/spending/set", h_spending_set)
+    r.add_post("/api/guild/{gid}/spending/bulk-import", h_spending_bulk)
+    r.add_delete("/api/guild/{gid}/spending/{uid}", h_spending_delete)
+
     # Products CRUD
     r.add_get("/api/products", h_products_get)
     r.add_put("/api/products", h_products_put)
@@ -2090,6 +2388,9 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
 
     # Guild, Channels, Menus, Panels, Bills, Legit, Security
     r.add_get("/api/guild/{gid}", h_guild)
+    r.add_get("/api/guild/{gid}/emojis", h_guild_emojis)
+    r.add_get("/api/guild/{gid}/legit-status", h_legit_status)
+    r.add_post("/api/guild/{gid}/legit-sync", h_legit_sync)
     r.add_post("/api/guild/{gid}/settings", h_set_settings)
     r.add_post("/api/guild/{gid}/test-channel", h_test_channel)
     r.add_put("/api/guild/{gid}/welcome", h_welcome_put)
