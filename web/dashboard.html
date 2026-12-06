@@ -132,6 +132,7 @@ tr:last-child td{border-bottom:0}
     </div>
     <button data-p="overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span>Tổng quan</span></button>
     <button data-p="sepay"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>SePay & Bank</span></button>
+    <button data-p="ai"><svg viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg><span>AI & Gemini Keys</span></button>
     <button data-p="products"><svg viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg><span>Sản phẩm</span></button>
     <button data-p="menus"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>Menu & Bảng</span></button>
     <button data-p="bills"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg><span>Bill & Legit</span></button>
@@ -290,7 +291,7 @@ function makeEmojiField(initVal, placeholder, onChange){
 
 /* ---------- NAVIGATION ---------- */
 const TITLES = {
-  overview:'Tổng quan', sepay:'SePay & Bank', products:'Sản phẩm',
+  overview:'Tổng quan', sepay:'SePay & Bank', ai:'AI & Gemini Keys', products:'Sản phẩm',
   menus:'Menu & Bảng', bills:'Bill & Legit', channels:'Kênh & Tự động',
   security:'Bảo mật', backup:'Host & Backup'
 };
@@ -302,7 +303,7 @@ async function go(p){
   const v = $('#view');
   v.replaceChildren(el('div',{class:'hint'},'Đang tải...'));
   try {
-    const map = {overview:pgOverview, sepay:pgSepay, products:pgProducts, menus:pgMenusHub, bills:pgBillsHub, channels:pgChannelsHub, security:pgSecurityHub, backup:pgBackup};
+    const map = {overview:pgOverview, sepay:pgSepay, ai:pgAi, products:pgProducts, menus:pgMenusHub, bills:pgBillsHub, channels:pgChannelsHub, security:pgSecurityHub, backup:pgBackup};
     if (map[p]) await map[p](v);
   } catch(e) {
     console.error(e);
@@ -356,8 +357,90 @@ async function pgOverview(v){
             const r = await api('/lowkey/apply','POST',{});
             toast('Đã áp dụng Lowkey cho ' + r.updated.length + ' cấu hình');
           }},'Reset Lowkey UI'),
-          el('button',{class:'btn',type:'button',onclick:()=>go('sepay')},'Cài đặt SePay'),
-          el('button',{class:'btn ghost',type:'button',onclick:()=>go('backup')},'Backup / Restore')
+          el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+            const r = await api('/dm-link','POST',{});
+            toast(r.message || 'Đã gửi DM');
+          }},'Gửi lại DM'),
+          el('button',{class:'btn',type:'button',onclick:()=>go('sepay')},'SePay')
+        )
+      )
+    )
+  );
+}
+
+/* ---------- 2B. AI & GEMINI MULTI-KEY POOL ---------- */
+async function pgAi(v){
+  const d = await api('/ai/keys');
+  const rt = d.runtime || {};
+  const keys = d.keys || [];
+
+  const taKeys = el('textarea',{class:'mono',style:'min-height:110px',placeholder:'Dán nhiều Gemini API Key vào đây (mỗi dòng 1 key)...'});
+  const inBase = el('input',{type:'text',class:'mono',placeholder:'https://your-worker.workers.dev (bỏ trống = gọi trực tiếp Google)',value:rt.gemini_base_url||''});
+  const inProxy = el('input',{type:'text',class:'mono',placeholder:'http://user:pass@ip:port (tùy chọn)',value:rt.gemini_proxy||''});
+
+  const tbl = keys.length ? el('div',{class:'tbl-wrap'}, el('table',{},
+    el('thead',{},el('tr',{},el('th',{},'#'),el('th',{},'Key'),el('th',{},'Trạng thái'),el('th',{},'Gọi / OK'),el('th',{},'Lỗi gần nhất'))),
+    el('tbody',{}, ...keys.map((k,i)=>el('tr',{},
+      el('td',{class:'mono hint'}, String(i+1)),
+      el('td',{class:'mono'}, k.masked),
+      el('td',{}, el('span',{class:'pill '+(k.status==='active'?'ok':(k.status==='cooldown'?'warn':'bad'))}, k.status)),
+      el('td',{class:'mono'}, `${k.requests} / ${k.success}`),
+      el('td',{class:'hint mono'}, k.last_error || '-')
+    )))
+  )) : el('div',{class:'hint'},'Chưa có Gemini API Key nào trong config/gemini_keys.txt hoặc .env.');
+
+  v.replaceChildren(
+    el('div',{class:'grid g4',style:'margin-bottom:14px'},
+      el('div',{class:'card'},el('div',{class:'stat'},d.total_keys||0,el('small',{},'Tổng Gemini Keys'))),
+      el('div',{class:'card'},el('div',{class:'stat'},d.active||0,el('small',{},'Đang sẵn sàng (Round-Robin)'))),
+      el('div',{class:'card'},el('div',{class:'stat'},d.cooldown||0,el('small',{},'Cooldown 429'))),
+      el('div',{class:'card'},el('div',{class:'stat'},d.region_blocked?'BLOCK':'OK',el('small',{},d.region_blocked?'IP host bị chặn vùng':'Model: '+(d.default_model||'-'))))
+    ),
+    el('div',{class:'grid split'},
+      el('div',{},
+        el('div',{class:'card'},
+          el('h2',{},'Pool Gemini API Keys (Chống hết Quota 1 Key)',
+            el('button',{class:'btn ghost sm fit',type:'button',onclick:async()=>{
+              await api('/ai/keys','POST',{mode:'reset'});
+              toast('Đã hồi phục & nạp lại toàn bộ key'); pgAi(v);
+            }},'Reset trạng thái')
+          ),
+          tbl
+        ),
+        el('div',{class:'card'},
+          el('h2',{},'Thêm / Thay hàng loạt Key (config/gemini_keys.txt)'),
+          taKeys,
+          el('div',{class:'row',style:'margin-top:10px'},
+            el('button',{class:'btn',type:'button',onclick:async()=>{
+              const r = await api('/ai/keys','POST',{keys_text:taKeys.value, mode:'append'});
+              toast('Đã thêm! Tổng Pool: ' + r.total_keys + ' keys'); pgAi(v);
+            }},'Thêm vào Pool'),
+            el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+              if (!confirm('Thay toàn bộ config/gemini_keys.txt bằng danh sách mới?')) return;
+              const r = await api('/ai/keys','POST',{keys_text:taKeys.value, mode:'replace'});
+              toast('Đã cập nhật Pool: ' + r.total_keys + ' keys'); pgAi(v);
+            }},'Ghi đè toàn bộ')
+          )
+        )
+      ),
+      el('div',{},
+        el('div',{class:'card'},
+          el('h2',{},'Proxy / Bypass chặn vùng host EU',
+            d.region_blocked ? el('span',{class:'pill warn'},'Cần Proxy/Worker') : el('span',{class:'pill ok'},'OK')
+          ),
+          el('label',{},'GEMINI_BASE_URL (Cloudflare Worker Reverse Proxy)'), inBase,
+          el('label',{},'HTTP/HTTPS Proxy (tùy chọn)'), inProxy,
+          el('div',{class:'hint',style:'margin-top:6px'},'Dùng file cloudflare_gemini_proxy.js (10 dòng) dán lên Cloudflare Workers Free → dán link vào GEMINI_BASE_URL để toàn bộ key Gemini chạy mượt trên host EU.'),
+          el('div',{class:'row',style:'margin-top:12px'},
+            el('button',{class:'btn',type:'button',onclick:async()=>{
+              const r = await api('/ai/config','POST',{gemini_base_url:inBase.value.trim(), gemini_proxy:inProxy.value.trim()});
+              toast('Đã lưu (' + (r.models_synced||0) + ' models)'); pgAi(v);
+            }},'Lưu & Sync Model'),
+            el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+              const r = await api('/ai/test','POST',{});
+              toast('OK (' + r.model + ' · ' + r.latency_ms + 'ms): ' + r.reply);
+            }},'Test Gemini')
+          )
         )
       )
     )

@@ -67,6 +67,36 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 CHANNEL_MODELS_FILE = os.path.join(DATA_DIR, "channel_models.json")
 KEYS_FILE = os.path.join(BASE_DIR, "config", "gemini_keys.txt")
+AI_CONFIG_FILE = os.path.join(BASE_DIR, "config", "ai_config.json")
+
+
+def load_ai_runtime_config() -> Dict[str, str]:
+    """Đọc cấu hình proxy/base URL cho Gemini & OpenRouter (config/ai_config.json + .env)."""
+    cfg = {"gemini_base_url": "", "gemini_proxy": "", "openrouter_model": "google/gemini-2.0-flash-001"}
+    if os.path.exists(AI_CONFIG_FILE):
+        try:
+            with open(AI_CONFIG_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+                if isinstance(raw, dict):
+                    cfg.update({k: str(v or "").strip() for k, v in raw.items() if k in cfg})
+        except Exception:
+            pass
+    if not cfg["gemini_base_url"]:
+        cfg["gemini_base_url"] = (os.getenv("GEMINI_BASE_URL") or "").strip()
+    if not cfg["gemini_proxy"]:
+        cfg["gemini_proxy"] = (os.getenv("GEMINI_PROXY") or os.getenv("HTTPS_PROXY") or "").strip()
+    return cfg
+
+
+def save_ai_runtime_config(raw: Dict[str, Any]) -> Dict[str, str]:
+    cur = load_ai_runtime_config()
+    for k in ("gemini_base_url", "gemini_proxy", "openrouter_model"):
+        if k in raw:
+            cur[k] = str(raw.get(k) or "").strip()
+    os.makedirs(os.path.dirname(AI_CONFIG_FILE), exist_ok=True)
+    with open(AI_CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(cur, f, ensure_ascii=False, indent=2)
+    return cur
 
 
 PRIMARY_BOT_OWNER_ID = 944428607642664972
@@ -289,7 +319,15 @@ class GeminiKeyPool:
                 new_list.append(KeyInfo(k))
 
         self.keys = new_list
-        print(f"🔑 [GeminiKeyPool] Đã nạp thành công {len(self.keys)} Google Gemini API Keys vào bộ nhớ xoay vòng!")
+        print(f"🔑 [GeminiKeyPool] Đã nạp thành công {len(self.keys)} Google Gemini API Keys vào bộ nhớ xoay vòng (config/gemini_keys.txt + .env)!")
+        return len(self.keys)
+
+    def reset_all_keys(self) -> int:
+        """Khôi phục trạng thái active cho toàn bộ keys trong pool."""
+        for k in self.keys:
+            k.status = "active"
+            k.cooldown_until = 0.0
+            k.last_error = ""
         return len(self.keys)
 
     async def get_next_available_key(self) -> Optional[KeyInfo]:
@@ -364,9 +402,8 @@ class StorageManager:
                 with open(CHANNEL_MODELS_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     for ch_id, model in data.items():
-                        # Tự động nâng cấp các model lỗi thời/quá tải sang gemini-3.5-flash-lite
-                        if any(x in model for x in ["2.5", "2.0", "1.5", "latest", "3.7-flash", "3.6-flash"]):
-                            self.channel_models[str(ch_id)] = "gemini-3.5-flash-lite"
+                        if any(x in model for x in ["1.5", "latest", "3.5-flash", "3.6-flash", "3.7-flash", "3.8-flash"]):
+                            self.channel_models[str(ch_id)] = "gemini-2.5-flash"
                         else:
                             self.channel_models[str(ch_id)] = model
                 print(f"💾 [AI Storage] Đã nạp cấu hình model cho {len(self.channel_models)} kênh.")
@@ -385,8 +422,8 @@ class StorageManager:
     def get_channel_model(self, channel_id: int, fallback_model: str) -> str:
         ch_key = str(channel_id)
         saved = self.channel_models.get(ch_key)
-        if saved and any(x in saved for x in ["2.5", "2.0", "1.5", "latest", "3.7-flash", "3.6-flash"]):
-            upgraded = fallback_model or "gemini-3.5-flash-lite"
+        if saved and any(x in saved for x in ["1.5", "latest", "3.5-flash", "3.6-flash", "3.7-flash", "3.8-flash"]):
+            upgraded = fallback_model or "gemini-2.5-flash"
             self.channel_models[ch_key] = upgraded
             self.save_channel_models()
             return upgraded
@@ -447,13 +484,24 @@ class StorageManager:
 # =============================================================================
 
 class AIServiceCore:
-    """Core giao tiếp với Google Gemini (Multi-Key Pool) và OpenRouter."""
+    """Core giao tiếp với Google Gemini (Multi-Key Pool + Reverse Proxy) và OpenRouter."""
     def __init__(self, key_pool: GeminiKeyPool):
         self.key_pool = key_pool
         self.openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-        self.default_model = "gemini-3.5-flash-lite"
+        self.default_model = "gemini-2.5-flash"
         self.available_gemini_models: List[Dict[str, str]] = []
         self.available_openrouter_models: List[Dict[str, str]] = []
+        self.region_blocked: bool = False
+
+    def _gemini_base_url(self) -> str:
+        cfg = load_ai_runtime_config()
+        base = (cfg.get("gemini_base_url") or "").strip().rstrip("/")
+        return base if base.startswith(("http://", "https://")) else "https://generativelanguage.googleapis.com"
+
+    def _gemini_proxy(self) -> Optional[str]:
+        cfg = load_ai_runtime_config()
+        px = (cfg.get("gemini_proxy") or "").strip()
+        return px if px else None
 
     def _parse_model_score(self, model_id: str) -> float:
         """Tính điểm sắp xếp để luôn chọn model mới và ổn định nhất."""
@@ -461,41 +509,37 @@ class AIServiceCore:
         match = re.search(r"gemini-(\d+(?:\.\d+)?)", m_id)
         version = float(match.group(1)) if match else 0.0
 
-        score = version * 10.0
-        # Ưu tiên tuyệt đối dòng Lite và Flash vì tốc độ tức thì và hạn mức RPM/TPM cao nhất
-        if "lite" in m_id:
-            score += 200
+        score = version * 25.0
+        if "flash-lite" in m_id or "lite" in m_id:
+            score += 180
         elif "flash" in m_id:
-            score += 100
+            score += 150
         elif "pro" in m_id:
-            score += 30
+            score += 40
 
-        # Hạ điểm các model cũ/deprecated (2.5, 2.0, 1.5)
-        if any(x in m_id for x in ["2.5", "2.0", "1.5"]):
+        if "1.5" in m_id or "1.0" in m_id:
             score -= 200
-
-        # Hạ điểm các model âm thanh/hình ảnh/không hỗ trợ text chat chuẩn
-        if any(x in m_id for x in ["tts", "image", "transcribe", "robotics", "banana", "clip"]):
+        if any(x in m_id for x in ["tts", "image", "transcribe", "robotics", "banana", "clip", "embedding", "aqa"]):
             score -= 500
-
         if "exp" in m_id or "preview" in m_id:
             score -= 5
-
         return score
 
     async def sync_gemini_models(self) -> List[Dict[str, str]]:
-        """Quét và đồng bộ danh sách models từ Google API."""
-        print("🔄 [AIService] Đang đồng bộ danh sách model từ Google Gemini API...")
+        """Quét và đồng bộ danh sách models từ Google API (hỗ trợ GEMINI_BASE_URL & không mark_dead nhầm khi bị chặn vùng)."""
+        print(f"🔄 [AIService] Đồng bộ model Gemini ({len(self.key_pool.keys)} keys trong pool)...")
         key_info = await self.key_pool.get_next_available_key()
         if not key_info:
             print("⚠️ [AIService] Chưa có Gemini API Key nào khả dụng!")
             return []
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key_info.key}"
+        url = f"{self._gemini_base_url()}/v1beta/models?key={key_info.key}"
+        proxy = self._gemini_proxy()
         models_list = []
+        self.region_blocked = False
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                async with session.get(url, proxy=proxy, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         for m in data.get("models", []):
@@ -512,11 +556,17 @@ class AIServiceCore:
                         key_info.mark_success()
                     else:
                         err_text = await resp.text()
-                        print(f"⚠️ [AIService] Lỗi HTTP {resp.status} khi sync models: {err_text[:150]}")
-                        if resp.status in (400, 403):
-                            key_info.mark_dead(err_text)
+                        low_err = err_text.lower()
+                        if "location is not supported" in low_err or "failed_precondition" in low_err:
+                            self.region_blocked = True
+                            print("⚠️ [AIService] IP host đang bị Google chặn vùng Gemini (key vẫn Sống! Đặt GEMINI_BASE_URL hoặc Proxy trong Dashboard → AI & Gemini để chạy).")
+                        elif resp.status in (400, 403) and ("api_key_invalid" in low_err or "api key not valid" in low_err or "unauthenticated" in low_err):
+                            key_info.mark_dead(err_text[:120])
+                            print(f"⚠️ [AIService] Key [{key_info.masked_key}] không hợp lệ.")
                         elif resp.status in (429, 503):
-                            key_info.mark_cooldown(60, err_text)
+                            key_info.mark_cooldown(60, err_text[:120])
+                        else:
+                            print(f"⚠️ [AIService] Lỗi HTTP {resp.status} khi sync models: {err_text[:150]}")
         except Exception as e:
             print(f"⚠️ [AIService] Exception khi sync models: {e}")
 
@@ -526,13 +576,12 @@ class AIServiceCore:
             self.default_model = models_list[0]["id"]
             print(f"✅ [AIService] Đã đồng bộ {len(models_list)} models. Mặc định: {self.default_model}")
         else:
-            # Fallback list mặc định nếu sync gặp sự cố
             self.available_gemini_models = [
-                {"id": "gemini-3.5-flash-lite", "displayName": "Gemini 3.5 Flash Lite (Siêu Tốc / 0 Lỗi Quota)", "description": "Tối ưu phản hồi tức thì"},
-                {"id": "gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "description": "Thông minh và mạnh mẽ"},
-                {"id": "gemini-3.8-flash", "displayName": "Gemini 3.8 Flash", "description": "Thế hệ Flash mới nhất"}
+                {"id": "gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "description": "Nhanh, ổn định"},
+                {"id": "gemini-2.5-flash-lite", "displayName": "Gemini 2.5 Flash Lite", "description": "Siêu tốc, tiết kiệm quota"},
+                {"id": "gemini-2.0-flash", "displayName": "Gemini 2.0 Flash", "description": "Dự phòng ổn định"},
             ]
-            self.default_model = "gemini-3.5-flash-lite"
+            self.default_model = "gemini-2.5-flash"
 
         return self.available_gemini_models
 
@@ -602,48 +651,46 @@ class AIServiceCore:
                 "parts": [{"text": system_instruction.strip()}]
             }
 
-        # Danh sách model dự phòng ưu tiên theo thứ tự tốc độ & khả dụng
+        # Danh sách model dự phòng thực tế ưu tiên tốc độ & quota cao
         candidate_models = [
             target_model,
-            "gemini-3.5-flash-lite",
-            "gemini-3-flash-preview",
-            "gemini-3.8-flash",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-3.6-flash",
-            "gemini-3.7-flash"
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
         ]
-        # Lọc bỏ model cũ và trùng lặp
         models_to_try = []
         for m in candidate_models:
-            if m and not any(x in m for x in ["latest", "2.5", "2.0", "1.5"]) and m not in models_to_try:
+            if m and not any(x in m for x in ["latest", "1.5", "3.5-flash", "3.6-flash", "3.7-flash", "3.8-flash"]) and m not in models_to_try:
                 models_to_try.append(m)
 
         if not models_to_try:
-            models_to_try = ["gemini-3.5-flash-lite", "gemini-3-flash-preview"]
+            models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
 
         last_error_msg = ""
         used_model = target_model
         reply_text = ""
 
-        # Thử tối đa qua các Key trong Pool kết hợp các Model dự phòng
-        max_attempts = max(5, len(self.key_pool.keys) * 2)
+        # Thử tối đa qua toàn bộ Key trong Pool (Round-Robin chống hết quota 1 key)
+        max_attempts = max(6, len(self.key_pool.keys) * 2)
+        base_url = self._gemini_base_url()
+        proxy = self._gemini_proxy()
 
         async with aiohttp.ClientSession() as session:
             for attempt in range(max_attempts):
                 key_info = await self.key_pool.get_next_available_key()
                 if not key_info:
-                    last_error_msg = "Toàn bộ API Keys trong Pool hiện đang chạm giới hạn Quota hoặc bận. Vui lòng thử lại sau 30-60 giây!"
+                    last_error_msg = "Toàn bộ API Keys trong Pool đang cooldown quota. Thử lại sau 30-60s."
                     break
 
-                # Lựa chọn model theo vòng lặp
                 current_model = models_to_try[attempt % len(models_to_try)]
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent?key={key_info.key}"
+                url = f"{base_url}/v1beta/models/{current_model}:generateContent?key={key_info.key}"
 
                 try:
                     async with session.post(
                         url,
                         json=payload,
+                        proxy=proxy,
                         headers={"Content-Type": "application/json"},
                         timeout=aiohttp.ClientTimeout(total=25)
                     ) as resp:
@@ -657,38 +704,40 @@ class AIServiceCore:
                                 reply_text = "".join(p.get("text", "") for p in parts)
 
                             if not reply_text:
-                                reply_text = "*(Mô hình đã xử lý nhưng không trả về kết quả văn bản)*"
+                                reply_text = "*(Không có nội dung phản hồi)*"
 
-                            # Kiểm tra từ chối đạo đức vô cớ
                             is_refusal = any(ref in reply_text for ref in [
                                 "không thể thực hiện yêu cầu xúc phạm",
                                 "công kích cá nhân",
                                 "xúc phạm người khác"
                             ])
                             if is_refusal and attempt < len(models_to_try) - 1:
-                                print(f"⚠️ [AIService] Model {current_model} trả về văn mẫu từ chối, tự động chuyển sang model dự phòng...")
                                 reply_text = ""
                                 continue
 
                             key_info.mark_success()
+                            self.region_blocked = False
                             used_model = current_model
                             break
-
                         else:
                             err_body = await resp.text()
+                            low_err = err_body.lower()
                             last_error_msg = f"HTTP {status}: {err_body[:200]}"
 
-                            # Xử lý khi chạm Rate Limit / Quota Exceeded (429) hoặc Máy chủ quá tải (503)
-                            if status in (429, 503) or "quota" in err_body.lower() or "resource_exhausted" in err_body.lower():
+                            if "location is not supported" in low_err or "failed_precondition" in low_err:
+                                self.region_blocked = True
+                                last_error_msg = "IP host bị Google chặn vùng Gemini. Hãy điền GEMINI_BASE_URL (Cloudflare Worker proxy) trong Dashboard → AI & Gemini."
+                                break
+                            elif status in (429, 503) or "quota" in low_err or "resource_exhausted" in low_err:
                                 key_info.mark_cooldown(60, err_body[:100])
-                                print(f"⚠️ [AIService] Key [{key_info.masked_key}] bị Rate Limit/Quota (HTTP {status}). Cooldown 60s -> Tự động chuyển Key tiếp theo...")
+                                print(f"⚠️ [AIService] Key [{key_info.masked_key}] hết quota ({status}) → tự chuyển sang key kế tiếp...")
                                 continue
-                            elif status in (400, 403) and ("API_KEY_INVALID" in err_body or "UNAUTHENTICATED" in err_body):
+                            elif status in (400, 403) and ("api_key_invalid" in low_err or "api key not valid" in low_err or "unauthenticated" in low_err):
                                 key_info.mark_dead(err_body[:100])
-                                print(f"❌ [AIService] Key [{key_info.masked_key}] không hợp lệ -> Đã loại khỏi Pool.")
+                                print(f"❌ [AIService] Key [{key_info.masked_key}] không hợp lệ -> loại khỏi Pool.")
                                 continue
                             else:
-                                print(f"⚠️ [AIService] Lỗi gọi model {current_model} qua key [{key_info.masked_key}]: {last_error_msg}")
+                                print(f"⚠️ [AIService] Lỗi {current_model} ({key_info.masked_key}): {last_error_msg}")
                                 continue
 
                 except asyncio.TimeoutError:
@@ -1628,7 +1677,7 @@ class AIChatbot(commands.Cog, name="AI Chatbot"):
                     "Giữ nguyên ý chính, không tự chế thêm thông tin sai lệch."
                 )
                 res = await self.ai_service.generate_response(
-                    model_name="gemini-3.5-flash-lite",
+                    model_name=self.ai_service.default_model,
                     prompt=message,
                     system_instruction=enh_instruction
                 )

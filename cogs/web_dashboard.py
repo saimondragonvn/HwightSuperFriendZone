@@ -1092,6 +1092,134 @@ async def h_products_put(request: web.Request):
     return web.json_response({"ok": True, "products": clean})
 
 
+# ---------- AI & GEMINI MULTI-KEY POOL API ----------
+def _ai_cog(bot: commands.Bot):
+    return bot.get_cog("AIChatbot")
+
+
+async def h_ai_keys_get(request: web.Request):
+    bot = _bot(request)
+    cog = _ai_cog(bot)
+    from cogs.ai_chatbot import load_ai_runtime_config
+    runtime = load_ai_runtime_config()
+    if not cog:
+        return web.json_response({
+            "ok": True, "loaded": False, "total_keys": 0, "active": 0, "cooldown": 0, "dead": 0,
+            "total_requests": 0, "total_success": 0, "keys": [], "default_model": "gemini-2.5-flash",
+            "region_blocked": False, "runtime": runtime,
+        })
+    st = cog.key_pool.get_stats()
+    keys_out = [
+        {
+            "masked": k.masked_key,
+            "status": "active" if k.is_available() else k.status,
+            "requests": k.total_requests,
+            "success": k.success_count,
+            "errors": k.error_count,
+            "last_error": (k.last_error or "")[:120],
+        }
+        for k in st["keys"]
+    ]
+    return web.json_response({
+        "ok": True,
+        "loaded": True,
+        "total_keys": st["total_keys"],
+        "active": st["active"],
+        "cooldown": st["cooldown"],
+        "dead": st["dead"],
+        "total_requests": st["total_requests"],
+        "total_success": st["total_success"],
+        "default_model": getattr(cog.ai_service, "default_model", "gemini-2.5-flash"),
+        "region_blocked": bool(getattr(cog.ai_service, "region_blocked", False)),
+        "keys": keys_out,
+        "runtime": runtime,
+    })
+
+
+async def h_ai_keys_post(request: web.Request):
+    bot = _bot(request)
+    cog = _ai_cog(bot)
+    from cogs.ai_chatbot import KEYS_FILE
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    raw_text = str(body.get("keys_text") or "")
+    mode = str(body.get("mode") or "append").lower()
+    new_keys = [
+        part.strip()
+        for part in re.split(r"[\r\n,;]+", raw_text)
+        if part.strip() and not part.strip().startswith("#")
+    ]
+
+    if mode != "reset":
+        if not new_keys and mode == "append":
+            return _err("Chưa nhập key nào")
+        existing: List[str] = []
+        if mode == "append" and os.path.exists(KEYS_FILE):
+            with open(KEYS_FILE, "r", encoding="utf-8") as f:
+                existing = [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
+        merged: List[str] = []
+        seen = set()
+        for k in existing + new_keys:
+            if k not in seen:
+                seen.add(k)
+                merged.append(k)
+        os.makedirs(os.path.dirname(KEYS_FILE), exist_ok=True)
+        with open(KEYS_FILE, "w", encoding="utf-8") as f:
+            f.write("# Danh sach Google Gemini API Keys (1 key / dong, tu dong xoay vong Round-Robin)\n")
+            for k in merged:
+                f.write(k + "\n")
+
+    total = 0
+    if cog:
+        total = cog.key_pool.reload_keys()
+        cog.key_pool.reset_all_keys()
+    return web.json_response({"ok": True, "total_keys": total})
+
+
+async def h_ai_config_post(request: web.Request):
+    bot = _bot(request)
+    cog = _ai_cog(bot)
+    from cogs.ai_chatbot import save_ai_runtime_config
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    saved = save_ai_runtime_config(body)
+    models_cnt = 0
+    if cog:
+        cog.key_pool.reset_all_keys()
+        models = await cog.ai_service.sync_gemini_models()
+        models_cnt = len(models)
+    return web.json_response({"ok": True, "runtime": saved, "models_synced": models_cnt})
+
+
+async def h_ai_test(request: web.Request):
+    bot = _bot(request)
+    cog = _ai_cog(bot)
+    if not cog:
+        return _err("Module AI chưa nạp")
+    try:
+        res = await cog.ai_service.generate_response(
+            model_name=cog.ai_service.default_model,
+            prompt="Trả lời đúng 1 từ: OK",
+            system_instruction="Chỉ trả lời OK.",
+        )
+        return web.json_response({"ok": True, "reply": res.get("text", ""), "model": res.get("usedModel", ""), "latency_ms": res.get("latencyMs", 0)})
+    except Exception as e:
+        return _err(str(e))
+
+
+async def h_dm_link_now(request: web.Request):
+    bot = _bot(request)
+    ok, msg = await announce_dashboard_link(bot, force_dm=True)
+    if not ok:
+        return _err(msg)
+    return web.json_response({"ok": True, "message": msg})
+
+
 # ---------- LOWKEY PRESET API ----------
 async def h_lowkey_apply(request: web.Request):
     updated = apply_lowkey_preset()
@@ -1758,6 +1886,13 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_get("/api/products", h_products_get)
     r.add_put("/api/products", h_products_put)
 
+    # AI & Gemini Multi-Key Pool
+    r.add_get("/api/ai/keys", h_ai_keys_get)
+    r.add_post("/api/ai/keys", h_ai_keys_post)
+    r.add_post("/api/ai/config", h_ai_config_post)
+    r.add_post("/api/ai/test", h_ai_test)
+    r.add_post("/api/dm-link", h_dm_link_now)
+
     # Host & Backup
     r.add_get("/api/backup/status", h_backup_status)
     r.add_put("/api/backup/config", h_backup_config_put)
@@ -1860,29 +1995,43 @@ async def build_login_link(bot: commands.Bot) -> str:
 
 def _link_embed(link: str, base: str) -> discord.Embed:
     return discord.Embed(
-        title="Console",
-        description=f"SePay: `{base}/webhook/sepay`\n`.dashboard new` để đổi key.",
+        title="Bảng Điều Khiển Bot",
+        description=(
+            f"Bấm nút bên dưới để mở **Dashboard**.\n"
+            f"SePay: `{base}/webhook/sepay`\n"
+            f"Giữ kín link · `.dashboard new` để đổi key."
+        ),
         color=0x1E1F22,
     )
 
 
-async def announce_dashboard_link(bot: commands.Bot) -> None:
+async def announce_dashboard_link(bot: commands.Bot, force_dm: bool = False) -> tuple[bool, str]:
+    """Đợi bot sẵn sàng rồi tự động DM link Dashboard kèm nút Mở Dashboard cho Owner."""
     try:
+        import asyncio as _asyncio
+        await bot.wait_until_ready()
+        if not force_dm:
+            await _asyncio.sleep(1.5)
         base = await get_base_url(bot)
         link = f"{base}/dash/?key={get_secret()}"
         print(f"🛠️ [DASHBOARD] {base}/dash/")
-        if not is_hosted():
-            return
+        if not force_dm and not is_hosted():
+            return False, "Đang chạy local"
         try:
             user = bot.get_user(OWNER_ID) or await bot.fetch_user(OWNER_ID)
-            if user:
-                view = ui.View()
-                view.add_item(ui.Button(style=discord.ButtonStyle.link, label="Dashboard", url=link))
-                await user.send(embed=_link_embed(link, base), view=view)
+            if not user:
+                return False, f"Không tìm thấy Owner {OWNER_ID}"
+            view = ui.View()
+            view.add_item(ui.Button(style=discord.ButtonStyle.link, label="Mở Dashboard", url=link))
+            await user.send(embed=_link_embed(link, base), view=view)
+            print(f"✅ [DASHBOARD] Đã DM link Dashboard cho Owner {OWNER_ID}")
+            return True, f"Đã gửi DM cho Owner {OWNER_ID}"
         except Exception as e_user:
-            print(f"⚠️ [DASHBOARD] Không DM được Owner: {e_user}")
+            print(f"⚠️ [DASHBOARD] Không DM được Owner {OWNER_ID}: {e_user}")
+            return False, f"Không DM được Owner: {e_user}"
     except Exception as e:
         print(f"⚠️ [DASHBOARD] Lỗi: {e}")
+        return False, str(e)
 
 
 # =============================================================================

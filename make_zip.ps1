@@ -40,6 +40,7 @@ full_host_files = [
     "docker-compose.yml",
     ".env.example",
     "DEPLOY_GUIDE.md",
+    "cloudflare_gemini_proxy.js",
     "web/dashboard.html",
     "config/config.json",
     "config/giveaway_config.json",
