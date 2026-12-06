@@ -51,6 +51,7 @@ full_host_files = [
     "config/menus_ui_config.json",
     "config/banggia_config.json",
     "config/panel_config.json",
+    "config/donate_ui_config.json",
     "config/sepay_config.json",
     "config/backup_config.json",
     "config/bot_config.example.json",

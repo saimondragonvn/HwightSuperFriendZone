@@ -934,7 +934,6 @@ ALLOWED_COGS = [
     "ai_chatbot",
     "anti_alt",
     "autoboost",
-    "custom_rpc",
     "mk_extras",
     "product_panel",
     "security_ticket_secret",
@@ -942,6 +941,8 @@ ALLOWED_COGS = [
     "web_dashboard",
     "word_guard",
 ]
+if os.getenv("ENABLE_CUSTOM_RPC", "").strip().lower() in ("1", "true", "yes"):
+    ALLOWED_COGS.append("custom_rpc")
 
 # Chia sẻ helper functions cho các module mở rộng (cogs)
 bot.mk_helpers = {

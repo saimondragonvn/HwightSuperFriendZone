@@ -53,6 +53,7 @@ SAFE_BACKUP_CONFIGS = {
     "legit_config.json",
     "bill_config.json",
     "giveaway_config.json",
+    "donate_ui_config.json",
     "sepay_config.json",
     "backup_config.json",
 }

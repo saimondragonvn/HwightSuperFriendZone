@@ -1,0 +1,22 @@
+{
+  "title": "Donate",
+  "title_emoji": "",
+  "description": "",
+  "color": "#1E1F22",
+  "log_color": "#23A559",
+  "banner_url": "",
+  "footer": "",
+  "btn_label": "Donate",
+  "btn_emoji": "",
+  "btn_style": "secondary",
+  "menu_placeholder": "Xem tích lũy & danh sách donate...",
+  "menu_top_label": "Top Donate",
+  "menu_top_emoji": "",
+  "menu_history_label": "Lịch sử gần đây",
+  "menu_history_emoji": "",
+  "menu_me_label": "Tích lũy của tôi",
+  "menu_me_emoji": "",
+  "log_title": "Donate mới",
+  "log_emoji": "",
+  "qr_title": "VietQR Donate · {minutes}p"
+}

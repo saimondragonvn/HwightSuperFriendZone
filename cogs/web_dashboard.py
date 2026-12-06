@@ -1044,6 +1044,187 @@ async def h_pending_status(request: web.Request):
     return web.json_response({"ok": True})
 
 
+# ---------- DONATE ACCUMULATION API ----------
+def _donate_mod():
+    from cogs import server_fund
+    return server_fund
+
+
+async def h_donate_get(request: web.Request):
+    g = _guild(request)
+    sf = _donate_mod()
+    settings = sf.get_fund_settings(g.id)
+    ui_cfg = sf.load_donate_ui_config()
+    stats = sf.get_fund_stats(g.id, top_limit=25, recent_limit=30)
+
+    # Chuyển toàn bộ Snowflake ID sang string để tránh mất chính xác trong JS
+    safe_settings = dict(settings)
+    for k in ("guild_id", "channel_id", "board_channel_id", "board_message_id", "donate_role_id"):
+        safe_settings[k] = str(safe_settings.get(k) or 0)
+
+    top_donors = []
+    for d in stats.get("top_donors", []):
+        item = dict(d)
+        item["user_id"] = str(item.get("user_id") or 0)
+        top_donors.append(item)
+    recent_donations = []
+    for r in stats.get("recent_donations", []):
+        item = dict(r)
+        item["user_id"] = str(item.get("user_id") or 0)
+        recent_donations.append(item)
+    stats["top_donors"] = top_donors
+    stats["recent_donations"] = recent_donations
+
+    return web.json_response({
+        "ok": True,
+        "settings": safe_settings,
+        "ui": ui_cfg,
+        "stats": stats,
+    })
+
+
+async def h_donate_save(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    sf = _donate_mod()
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    st_in = body.get("settings") or {}
+    if isinstance(st_in, dict) and st_in:
+        upd: Dict[str, Any] = {}
+        for id_key in ("channel_id", "board_channel_id", "donate_role_id"):
+            if id_key in st_in:
+                raw_id = str(st_in.get(id_key) or "0").strip()
+                upd[id_key] = int(raw_id) if raw_id.isdigit() else 0
+        for num_key in ("goal_amount", "min_role_amount"):
+            if num_key in st_in:
+                try:
+                    upd[num_key] = max(0, int(st_in.get(num_key) or 0))
+                except Exception:
+                    upd[num_key] = 0
+        if "qr_minutes" in st_in:
+            try:
+                upd["qr_minutes"] = max(1, min(60, int(st_in.get("qr_minutes") or 10)))
+            except Exception:
+                upd["qr_minutes"] = 10
+        if "memo_prefix" in st_in:
+            pref = re.sub(r"[^A-Z0-9]", "", str(st_in.get("memo_prefix") or "DONATE").upper())[:10] or "DONATE"
+            upd["memo_prefix"] = pref
+        if "fund_name" in st_in:
+            upd["fund_name"] = _clip(st_in.get("fund_name"), 60) or "Donate"
+        if "bank_code" in st_in and str(st_in.get("bank_code") or "").strip():
+            upd["bank_code"] = str(st_in.get("bank_code")).strip().upper()[:20]
+        if "account_no" in st_in and str(st_in.get("account_no") or "").strip():
+            upd["account_no"] = re.sub(r"\s+", "", str(st_in.get("account_no")).strip())[:40]
+        if "account_name" in st_in and str(st_in.get("account_name") or "").strip():
+            upd["account_name"] = str(st_in.get("account_name")).strip().upper()[:80]
+        if upd:
+            sf.update_fund_settings(g.id, **upd)
+
+    ui_in = body.get("ui") or {}
+    if isinstance(ui_in, dict) and ui_in:
+        sf.save_donate_ui_config(ui_in)
+
+    board_updated = False
+    fund_cog = bot.get_cog("ServerFund")
+    if fund_cog:
+        try:
+            board_updated = await fund_cog.update_live_board(g.id)
+        except Exception:
+            board_updated = False
+
+    return web.json_response({"ok": True, "board_updated": board_updated})
+
+
+async def h_donate_send_panel(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    sf = _donate_mod()
+    fund_cog = bot.get_cog("ServerFund")
+    if not fund_cog:
+        return _err("Module Donate (ServerFund) chưa bật")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    ch_raw = str(body.get("channel_id") or "").strip()
+    if not ch_raw.isdigit() or int(ch_raw) == 0:
+        st = sf.get_fund_settings(g.id)
+        ch_id = int(st.get("board_channel_id") or 0)
+    else:
+        ch_id = int(ch_raw)
+    if not ch_id:
+        return _err("Hãy chọn kênh đặt Panel Donate trước")
+
+    ch = g.get_channel(ch_id)
+    if not ch:
+        return _err("Không tìm thấy kênh đã chọn")
+
+    try:
+        msg = await fund_cog.send_or_update_panel(g, ch, force_new=bool(body.get("force_new", True)))
+    except Exception as e:
+        return _err(f"Không gửi được Panel: {e}")
+    return web.json_response({"ok": True, "url": msg.jump_url, "message_id": str(msg.id)})
+
+
+async def h_donate_manual(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    sf = _donate_mod()
+    fund_cog = bot.get_cog("ServerFund")
+    if not fund_cog:
+        return _err("Module Donate (ServerFund) chưa bật")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    raw_amt = body.get("amount")
+    try:
+        amt = sf.parse_smart_amount(str(raw_amt)) if isinstance(raw_amt, str) else int(raw_amt or 0)
+    except Exception:
+        return _err("Số tiền không hợp lệ")
+    if amt <= 0:
+        return _err("Số tiền phải > 0")
+
+    uid_raw = re.sub(r"\D+", "", str(body.get("user_id") or ""))
+    uid = int(uid_raw) if uid_raw else 0
+    donor_name = _clip(body.get("donor_name"), 60) or "Ẩn danh"
+    note = _clip(body.get("note"), 140)
+
+    res = await fund_cog.record_donation_and_notify(
+        guild=g,
+        user_id=uid,
+        donor_name=donor_name,
+        amount=amt,
+        content=note or "Web Manual Donate",
+        tx_code=f"WEB_{int(time.time())}",
+        user_note=note,
+    )
+    return web.json_response({"ok": True, **res})
+
+
+async def h_donate_delete(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    sf = _donate_mod()
+    did = request.match_info.get("did", "")
+    if not did.isdigit():
+        return _err("ID giao dịch không hợp lệ")
+    deleted = sf.delete_donation_record(g.id, int(did))
+    fund_cog = bot.get_cog("ServerFund")
+    if fund_cog:
+        try:
+            await fund_cog.update_live_board(g.id)
+        except Exception:
+            pass
+    return web.json_response({"ok": True, "deleted": deleted})
+
+
 # ---------- PRODUCTS CRUD API ----------
 async def h_products_get(request: web.Request):
     from cogs.product_panel import load_products
@@ -1881,6 +2062,13 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_post("/api/sepay/secret", h_sepay_secret)
     r.add_post("/api/sepay/test", h_sepay_test)
     r.add_post("/api/guild/{gid}/pending/{pid}/status", h_pending_status)
+
+    # Donate Accumulation (10m QR + Panel + Menu + Role)
+    r.add_get("/api/guild/{gid}/donate", h_donate_get)
+    r.add_post("/api/guild/{gid}/donate", h_donate_save)
+    r.add_post("/api/guild/{gid}/donate/send-panel", h_donate_send_panel)
+    r.add_post("/api/guild/{gid}/donate/manual", h_donate_manual)
+    r.add_delete("/api/guild/{gid}/donate/{did}", h_donate_delete)
 
     # Products CRUD
     r.add_get("/api/products", h_products_get)

@@ -132,6 +132,7 @@ tr:last-child td{border-bottom:0}
     </div>
     <button data-p="overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span>Tổng quan</span></button>
     <button data-p="sepay"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>SePay & Bank</span></button>
+    <button data-p="donate"><svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg><span>Tích lũy Donate</span></button>
     <button data-p="ai"><svg viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg><span>AI & Gemini Keys</span></button>
     <button data-p="products"><svg viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg><span>Sản phẩm</span></button>
     <button data-p="menus"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>Menu & Bảng</span></button>
@@ -291,7 +292,7 @@ function makeEmojiField(initVal, placeholder, onChange){
 
 /* ---------- NAVIGATION ---------- */
 const TITLES = {
-  overview:'Tổng quan', sepay:'SePay & Bank', ai:'AI & Gemini Keys', products:'Sản phẩm',
+  overview:'Tổng quan', sepay:'SePay & Bank', donate:'Tích lũy Donate', ai:'AI & Gemini Keys', products:'Sản phẩm',
   menus:'Menu & Bảng', bills:'Bill & Legit', channels:'Kênh & Tự động',
   security:'Bảo mật', backup:'Host & Backup'
 };
@@ -303,7 +304,7 @@ async function go(p){
   const v = $('#view');
   v.replaceChildren(el('div',{class:'hint'},'Đang tải...'));
   try {
-    const map = {overview:pgOverview, sepay:pgSepay, ai:pgAi, products:pgProducts, menus:pgMenusHub, bills:pgBillsHub, channels:pgChannelsHub, security:pgSecurityHub, backup:pgBackup};
+    const map = {overview:pgOverview, sepay:pgSepay, donate:pgDonate, ai:pgAi, products:pgProducts, menus:pgMenusHub, bills:pgBillsHub, channels:pgChannelsHub, security:pgSecurityHub, backup:pgBackup};
     if (map[p]) await map[p](v);
   } catch(e) {
     console.error(e);
@@ -628,6 +629,319 @@ async function pgSepay(v){
           )
         ),
         el('div',{class:'card'}, tabBtns, tblBody)
+      )
+    )
+  );
+}
+
+/* ---------- 2B. DONATE ACCUMULATION ---------- */
+async function pgDonate(v){
+  if (!S.gid) return v.replaceChildren(el('div',{class:'card'},'Chưa chọn server.'));
+  const d = await api('/guild/' + S.gid + '/donate');
+  const st = d.settings || {};
+  const ui = Object.assign({
+    title:'Donate', title_emoji:'', description:'', color:'#1E1F22', log_color:'#23A559',
+    banner_url:'', footer:'', btn_label:'Donate', btn_emoji:'', btn_style:'secondary',
+    menu_placeholder:'Xem tích lũy & danh sách donate...',
+    menu_top_label:'Top Donate', menu_top_emoji:'',
+    menu_history_label:'Lịch sử gần đây', menu_history_emoji:'',
+    menu_me_label:'Tích lũy của tôi', menu_me_emoji:'',
+    log_title:'Donate mới', log_emoji:'', qr_title:'VietQR Donate · {minutes}p'
+  }, d.ui || {});
+  const stats = d.stats || {total_donated:0, donation_count:0, current_balance:0, top_donors:[], recent_donations:[]};
+
+  // --- Controls: Kênh, Role & QR ---
+  const chBoard = chanSelect(st.board_channel_id, {none:'— Chọn kênh đặt Panel —'});
+  const chLog = chanSelect(st.channel_id, {none:'— Chọn kênh Log thông báo —'});
+  const roleSel = roleSelect(st.donate_role_id, {none:'— Không cấp Role —'});
+  const inMinRole = el('input',{type:'number',class:'mono',min:'0',placeholder:'0 = bất kỳ số tiền',value:String(st.min_role_amount||0)});
+  const inGoal = el('input',{type:'number',class:'mono',min:'0',placeholder:'0 = ẩn thanh tiến độ',value:String(st.goal_amount||0)});
+  const inPrefix = el('input',{type:'text',class:'mono',placeholder:'DONATE',value:st.memo_prefix||'DONATE'});
+  const inMinutes = el('input',{type:'number',class:'mono',min:'1',max:'60',value:String(st.qr_minutes||10)});
+
+  // --- Controls: UI & Icons (Lowkey) ---
+  const pvBox = el('div');
+  const inTitle = el('input',{type:'text',placeholder:'Donate',value:ui.title||''});
+  const emjTitle = makeEmojiField(ui.title_emoji, 'Icon tiêu đề (tùy chọn)', ()=>drawPreview());
+  const inDesc = el('textarea',{placeholder:'Mô tả ngắn (để trống = siêu gọn lowkey)'}); inDesc.value = ui.description || '';
+  const inColor = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(ui.color||'')?ui.color:'#1E1F22'});
+  const inLogColor = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(ui.log_color||'')?ui.log_color:'#23A559'});
+  const inBanner = el('input',{type:'text',placeholder:'https://... (tùy chọn)',value:ui.banner_url||''});
+  const inFooter = el('input',{type:'text',placeholder:'Footer ngắn (tùy chọn)',value:ui.footer||''});
+
+  const inBtnLabel = el('input',{type:'text',placeholder:'Donate',value:ui.btn_label||'Donate'});
+  const emjBtn = makeEmojiField(ui.btn_emoji, 'Icon nút Donate', ()=>drawPreview());
+  const selBtnStyle = el('select',{},
+    el('option',{value:'secondary'},'Xám Lowkey (Secondary)'),
+    el('option',{value:'primary'},'Xanh Discord (Primary)'),
+    el('option',{value:'success'},'Xanh lá (Success)'),
+    el('option',{value:'danger'},'Đỏ (Danger)')
+  );
+  selBtnStyle.value = ui.btn_style || 'secondary';
+
+  const inMenuPh = el('input',{type:'text',placeholder:'Xem tích lũy & danh sách donate...',value:ui.menu_placeholder||''});
+  const inMenuTop = el('input',{type:'text',placeholder:'Top Donate',value:ui.menu_top_label||'Top Donate'});
+  const emjMenuTop = makeEmojiField(ui.menu_top_emoji, 'Icon Top', ()=>drawPreview());
+  const inMenuHist = el('input',{type:'text',placeholder:'Lịch sử gần đây',value:ui.menu_history_label||'Lịch sử gần đây'});
+  const emjMenuHist = makeEmojiField(ui.menu_history_emoji, 'Icon Lịch sử', ()=>drawPreview());
+  const inMenuMe = el('input',{type:'text',placeholder:'Tích lũy của tôi',value:ui.menu_me_label||'Tích lũy của tôi'});
+  const emjMenuMe = makeEmojiField(ui.menu_me_emoji, 'Icon Cá nhân', ()=>drawPreview());
+
+  const inLogTitle = el('input',{type:'text',placeholder:'Donate mới',value:ui.log_title||'Donate mới'});
+  const emjLog = makeEmojiField(ui.log_emoji, 'Icon Log', ()=>drawPreview());
+  const inQrTitle = el('input',{type:'text',placeholder:'VietQR Donate · {minutes}p',value:ui.qr_title||'VietQR Donate · {minutes}p'});
+
+  function collectPayload(){
+    return {
+      settings: {
+        board_channel_id: chBoard.value,
+        channel_id: chLog.value,
+        donate_role_id: roleSel.value,
+        min_role_amount: parseInt(inMinRole.value||'0', 10) || 0,
+        goal_amount: parseInt(inGoal.value||'0', 10) || 0,
+        memo_prefix: (inPrefix.value||'DONATE').trim().toUpperCase(),
+        qr_minutes: Math.max(1, Math.min(60, parseInt(inMinutes.value||'10', 10) || 10)),
+        fund_name: (inTitle.value||'Donate').trim()
+      },
+      ui: {
+        title: inTitle.value.trim() || 'Donate',
+        title_emoji: emjTitle.get().trim(),
+        description: inDesc.value.trim(),
+        color: inColor.value,
+        log_color: inLogColor.value,
+        banner_url: inBanner.value.trim(),
+        footer: inFooter.value.trim(),
+        btn_label: inBtnLabel.value.trim() || 'Donate',
+        btn_emoji: emjBtn.get().trim(),
+        btn_style: selBtnStyle.value,
+        menu_placeholder: inMenuPh.value.trim() || 'Xem tích lũy & danh sách donate...',
+        menu_top_label: inMenuTop.value.trim() || 'Top Donate',
+        menu_top_emoji: emjMenuTop.get().trim(),
+        menu_history_label: inMenuHist.value.trim() || 'Lịch sử gần đây',
+        menu_history_emoji: emjMenuHist.get().trim(),
+        menu_me_label: inMenuMe.value.trim() || 'Tích lũy của tôi',
+        menu_me_emoji: emjMenuMe.get().trim(),
+        log_title: inLogTitle.value.trim() || 'Donate mới',
+        log_emoji: emjLog.get().trim(),
+        qr_title: inQrTitle.value.trim() || 'VietQR Donate · {minutes}p'
+      }
+    };
+  }
+
+  function drawPreview(){
+    const p = collectPayload();
+    const curBal = stats.current_balance || 0;
+    const goalAmt = p.settings.goal_amount || 0;
+    const roleObj = (S.guild?.roles || []).find(r => r.id === p.settings.donate_role_id);
+
+    const tDiv = el('div',{class:'t'});
+    richText(tDiv, ((p.ui.title_emoji ? p.ui.title_emoji + ' ' : '') + p.ui.title).trim());
+
+    const dDiv = el('div',{class:'d'});
+    const lines = [];
+    if (p.ui.description) lines.push(p.ui.description);
+    lines.push('Tổng tích lũy: ' + fmtVnd(curBal) + ' · ' + (stats.donation_count||0) + ' lượt');
+    if (goalAmt > 0){
+      const pct = Math.min(100, Math.round((curBal / goalAmt) * 100));
+      const fill = Math.round(pct / 8.33);
+      lines.push('█'.repeat(fill) + '░'.repeat(Math.max(0, 12-fill)) + ' ' + pct + '% (' + fmtVnd(goalAmt) + ')');
+    }
+    if (roleObj){
+      lines.push('Role: @' + roleObj.name + (p.settings.min_role_amount > 0 ? (' (từ ' + fmtVnd(p.settings.min_role_amount) + ')') : ''));
+    }
+    richText(dDiv, lines.join('\n'));
+
+    const emb = el('div',{class:'pv',style:'border-left-color:' + (p.ui.color || '#1E1F22')}, tDiv, dDiv);
+    const topList = (stats.top_donors || []).slice(0, 5);
+    if (topList.length){
+      const topDiv = el('div',{style:'margin-top:8px;padding-top:8px;border-top:1px solid #313338;font-size:12px;color:#dbdee1'});
+      topDiv.append(el('div',{style:'font-weight:600;color:#fff;margin-bottom:3px'},'Top Donate'));
+      topList.forEach((x, idx) => topDiv.append(el('div',{}, (idx+1)+'. '+(x.donor_name||'Ẩn danh')+' — '+fmtVnd(x.user_total))));
+      emb.append(topDiv);
+    }
+    if (p.ui.banner_url && p.ui.banner_url.startsWith('http')) emb.append(el('img',{class:'big',src:p.ui.banner_url}));
+    if (p.ui.footer) emb.append(el('div',{class:'f'}, p.ui.footer));
+
+    // Dropdown mock + Donate Button mock
+    const selMock = el('div',{style:'background:#1e1f22;border:1px solid #313338;border-radius:4px;padding:7px 10px;font-size:12.5px;color:#949ba4;display:flex;justify-content:space-between;align-items:center'},
+      el('span',{}, p.ui.menu_placeholder),
+      el('span',{}, '▾')
+    );
+    const btnMock = el('span',{class:'d-btn ' + (p.ui.btn_style==='secondary'?'':p.ui.btn_style)},
+      p.ui.btn_emoji ? emojiEl(p.ui.btn_emoji) : false,
+      p.ui.btn_label
+    );
+
+    pvBox.replaceChildren(
+      emb,
+      selMock,
+      el('div',{class:'pv-btns'}, btnMock, el('span',{class:'hint',style:'align-self:center;margin-left:4px'}, 'Bấm → hiện QR hạn ' + p.settings.qr_minutes + 'p'))
+    );
+  }
+  [inTitle, inDesc, inColor, inLogColor, inBanner, inFooter, inBtnLabel, selBtnStyle, inMenuPh, inGoal, inMinRole, inMinutes, roleSel].forEach(x=>x.addEventListener('input', drawPreview));
+  [selBtnStyle, roleSel].forEach(x=>x.addEventListener('change', drawPreview));
+  drawPreview();
+
+  // --- Manual Add / Live Test ---
+  const mUid = el('input',{type:'text',class:'mono',placeholder:'User ID Discord (tùy chọn, để cấp Role)'});
+  const mName = el('input',{type:'text',placeholder:'Tên người donate',value:'Test Donor'});
+  const mAmt = el('input',{type:'text',class:'mono',placeholder:'50k hoặc 50000',value:'50000'});
+  const mNote = el('input',{type:'text',placeholder:'Lời nhắn (tùy chọn)'});
+
+  // --- Tables: Top Donors & History ---
+  let tblTab = 'top';
+  const tabBtns = el('div',{class:'tabs'});
+  const tblWrap = el('div',{class:'tbl-wrap'});
+  function renderTable(){
+    const topRows = stats.top_donors || [];
+    const histRows = stats.recent_donations || [];
+    tabBtns.replaceChildren(
+      el('button',{class:tblTab==='top'?'active':'',onclick:()=>{tblTab='top';renderTable();}}, 'Top Donate ('+topRows.length+')'),
+      el('button',{class:tblTab==='hist'?'active':'',onclick:()=>{tblTab='hist';renderTable();}}, 'Lịch sử ('+histRows.length+')')
+    );
+    if (tblTab === 'top'){
+      if (!topRows.length) return tblWrap.replaceChildren(el('div',{class:'hint'},'Chưa có ai donate.'));
+      tblWrap.replaceChildren(el('table',{},
+        el('thead',{},el('tr',{},el('th',{},'#'),el('th',{},'Người Donate'),el('th',{},'Tổng tích lũy'),el('th',{},'Lượt'))),
+        el('tbody',{}, ...topRows.map((r, i) => el('tr',{},
+          el('td',{class:'mono hint'}, String(i+1)),
+          el('td',{}, r.donor_name || 'Ẩn danh', r.user_id && r.user_id !== '0' ? el('div',{class:'hint mono'}, r.user_id) : false),
+          el('td',{class:'mono'}, fmtVnd(r.user_total)),
+          el('td',{class:'mono'}, String(r.times || 1))
+        )))
+      ));
+    } else {
+      if (!histRows.length) return tblWrap.replaceChildren(el('div',{class:'hint'},'Chưa có giao dịch donate.'));
+      tblWrap.replaceChildren(el('table',{},
+        el('thead',{},el('tr',{},el('th',{},'Giờ'),el('th',{},'Người Donate'),el('th',{},'Số tiền'),el('th',{},'Mã'),el('th',{},''))),
+        el('tbody',{}, ...histRows.map(r => el('tr',{},
+          el('td',{class:'mono hint'}, r.created_at || '-'),
+          el('td',{}, r.donor_name || 'Ẩn danh'),
+          el('td',{class:'mono'}, '+' + fmtVnd(r.amount)),
+          el('td',{class:'mono hint'}, r.tx_code || '-'),
+          el('td',{}, el('button',{class:'btn bad sm',type:'button',onclick:async()=>{
+            await api(`/guild/${S.gid}/donate/${r.id}`, 'DELETE');
+            toast('Đã xóa giao dịch #' + r.id);
+            pgDonate(v);
+          }},'Xóa'))
+        )))
+      ));
+    }
+  }
+  renderTable();
+
+  async function saveAll(){
+    const r = await api('/guild/' + S.gid + '/donate', 'POST', collectPayload());
+    toast(r.board_updated ? 'Đã lưu & cập nhật Panel trên Discord' : 'Đã lưu cấu hình Donate');
+  }
+
+  v.replaceChildren(
+    el('div',{class:'grid g4',style:'margin-bottom:14px'},
+      el('div',{class:'card'},el('div',{class:'stat'},fmtVnd(stats.current_balance||0),el('small',{},'Tổng tích lũy'))),
+      el('div',{class:'card'},el('div',{class:'stat'},stats.donation_count||0,el('small',{},'Lượt Donate'))),
+      el('div',{class:'card'},el('div',{class:'stat'},st.goal_amount ? fmtVnd(st.goal_amount) : '—',el('small',{},'Mục tiêu'))),
+      el('div',{class:'card'},el('div',{class:'stat'},(st.qr_minutes||10)+' phút',el('small',{},'Hạn QR · Prefix '+(st.memo_prefix||'DONATE'))))
+    ),
+    el('div',{class:'grid split'},
+      el('div',{},
+        el('div',{class:'card'},
+          el('h2',{},'Kênh, Role Donate & Thời hạn QR', el('span',{class:'pill ok'}, (st.bank_code||'BANK') + ' · ' + (st.account_no||'Chưa cài'))),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Kênh đặt Panel Donate'), chBoard),
+            el('div',{}, el('label',{},'Kênh Log thông báo tiền vào'), chLog)
+          ),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Role tự cấp khi Donate'), roleSel),
+            el('div',{}, el('label',{},'Mức tích lũy tối thiểu nhận Role (VNĐ, 0 = bất kỳ)'), inMinRole)
+          ),
+          el('div',{class:'grid g3'},
+            el('div',{}, el('label',{},'Mục tiêu (VNĐ, 0 = ẩn)'), inGoal),
+            el('div',{}, el('label',{},'Tiền tố CK (SePay)'), inPrefix),
+            el('div',{}, el('label',{},'Hạn QR tự hủy (phút)'), inMinutes)
+          ),
+          el('div',{class:'row',style:'margin-top:12px'},
+            el('button',{class:'btn fit',type:'button',onclick:async()=>{ await saveAll(); pgDonate(v); }},'Lưu & Cập nhật Panel'),
+            el('button',{class:'btn ghost fit',type:'button',onclick:async()=>{
+              if (chBoard.value === '0') return toast('Chọn kênh đặt Panel trước', true);
+              await saveAll();
+              const r = await api('/guild/' + S.gid + '/donate/send-panel', 'POST', {channel_id: chBoard.value, force_new: true});
+              toast('Đã gửi Panel mới vào kênh');
+              pgDonate(v);
+            }},'Gửi Panel mới vào kênh')
+          )
+        ),
+        el('div',{class:'card'},
+          el('h2',{},'Giao diện Panel, Nút, Menu & Icon (Lowkey)'),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Icon Tiêu đề Panel'), emjTitle.row),
+            el('div',{}, el('label',{},'Tiêu đề Panel'), inTitle)
+          ),
+          el('label',{},'Mô tả ngắn (để trống để gọn nhất)'), inDesc,
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Icon Nút Donate'), emjBtn.row),
+            el('div',{}, el('label',{},'Chữ trên nút'), inBtnLabel)
+          ),
+          el('div',{class:'grid g3'},
+            el('div',{}, el('label',{},'Kiểu nút'), selBtnStyle),
+            el('div',{}, el('label',{},'Màu Panel'), inColor),
+            el('div',{}, el('label',{},'Màu Log thông báo'), inLogColor)
+          ),
+          el('label',{},'Placeholder Menu Dropdown'), inMenuPh,
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Icon mục 1 (Top)'), emjMenuTop.row),
+            el('div',{}, el('label',{},'Tên mục 1'), inMenuTop)
+          ),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Icon mục 2 (Lịch sử)'), emjMenuHist.row),
+            el('div',{}, el('label',{},'Tên mục 2'), inMenuHist)
+          ),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Icon mục 3 (Của tôi)'), emjMenuMe.row),
+            el('div',{}, el('label',{},'Tên mục 3'), inMenuMe)
+          ),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Icon Kênh Log'), emjLog.row),
+            el('div',{}, el('label',{},'Tiêu đề Kênh Log'), inLogTitle)
+          ),
+          el('div',{class:'grid g3'},
+            el('div',{}, el('label',{},'Tiêu đề QR ({minutes})'), inQrTitle),
+            el('div',{}, el('label',{},'Banner URL'), inBanner),
+            el('div',{}, el('label',{},'Footer'), inFooter)
+          ),
+          el('div',{style:'margin-top:12px'},
+            el('button',{class:'btn',type:'button',onclick:async()=>{ await saveAll(); pgDonate(v); }},'Lưu giao diện & Cập nhật Live')
+          )
+        )
+      ),
+      el('div',{},
+        el('div',{class:'card'},
+          el('h2',{},'Xem trước Panel Discord'),
+          pvBox
+        ),
+        el('div',{class:'card'},
+          el('h2',{},'Cộng Donate thủ công / Test Log & Role'),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'User ID Discord (tùy chọn)'), mUid),
+            el('div',{}, el('label',{},'Tên hiển thị'), mName)
+          ),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Số tiền (VNĐ hoặc 50k)'), mAmt),
+            el('div',{}, el('label',{},'Ghi chú'), mNote)
+          ),
+          el('div',{style:'margin-top:10px'},
+            el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+              const r = await api('/guild/' + S.gid + '/donate/manual', 'POST', {
+                user_id: mUid.value.trim(),
+                donor_name: mName.value.trim() || 'Ẩn danh',
+                amount: mAmt.value.trim(),
+                note: mNote.value.trim()
+              });
+              toast('Đã cộng · Tổng mới: ' + fmtVnd(r.new_balance) + (r.role_granted ? (' · Role @' + r.role_granted) : ''));
+              pgDonate(v);
+            }},'Cộng + Test Log & Role')
+          )
+        ),
+        el('div',{class:'card'}, tabBtns, tblWrap)
       )
     )
   );

@@ -2,6 +2,20 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.2.0] — 2026-12-06 11:54:28
+- **Release**: `v1.2.0 — Them-he-thong-tich-luy-donate-10p (2026-12-06)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.1.0`)
+- **Summary**: Them he thong tich luy Donate 10p QR + Panel + Menu + Role + Web setup va tat Custom RPC tren host
+- **Diff Stat**: `6 files changed, 1265 insertions(+), 936 deletions(-)`
+- **Key Files**:
+- + `config/donate_ui_config.json` (added)
+- ~ `bot.py` (modified)
+- ~ `cogs/server_fund.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `core_services.py` (modified)
+- ~ `make_zip.ps1` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.1.0] — 2026-12-06 11:24:58
 - **Release**: `v1.1.0 — Sua-tu-dong-dm-dashboard-cho-owner (2026-12-06)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.0.0`)
