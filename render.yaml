@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: hwight-store-bot
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    healthCheckPath: /health
+    disk:
+      name: bot-storage
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DB_PATH
+        value: /data/bot_data.db
+      - key: DASHBOARD_FORCE
+        value: "1"
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: SEPAY_API_KEY
+        sync: false
+      - key: BANK_CODE
+        value: MB
+      - key: ACCOUNT_NO
+        sync: false
+      - key: ACCOUNT_NAME
+        sync: false

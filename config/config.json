@@ -1,0 +1,19 @@
+{
+  "security": {
+    "anti_bot_add": true,
+    "bot_action": "kick",
+    "offender_punishment": "none",
+    "anti_mass_ban": true,
+    "mass_ban_threshold": 3,
+    "mass_ban_window_seconds": 10,
+    "mass_ban_punishment": "strip_roles",
+    "auto_unban_victims": true,
+    "security_log_channels": {}
+  },
+  "tickets": {
+    "log_channels": {},
+    "active_tickets": {}
+  },
+  "secret_channels": {}
+}
+

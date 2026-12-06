@@ -1,0 +1,25 @@
+{
+  "title": "Support",
+  "description": "Chọn mục bên dưới.",
+  "color": "#1E1F22",
+  "banner_url": "",
+  "footer": "",
+  "buttons": {
+    "buy": {
+      "label": "Mua",
+      "emoji": "",
+      "style": "secondary"
+    },
+    "ask": {
+      "label": "Hỏi / BH",
+      "emoji": "",
+      "style": "secondary"
+    },
+    "qr": {
+      "label": "QR",
+      "emoji": "",
+      "style": "secondary"
+    }
+  },
+  "extra_buttons": []
+}

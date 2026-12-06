@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "interval_hours": 24,
+  "channel_id": "0",
+  "dm_owner": true,
+  "last_backup_at": ""
+}

@@ -1,0 +1,9 @@
+{
+  "BOT_TOKEN": "YOUR_HELPER_BOT_TOKEN",
+  "CLIENT_ID": "YOUR_CLIENT_ID",
+  "CLIENT_SECRET": "YOUR_CLIENT_SECRET",
+  "REDIRECT_URI": "http://localhost:8080",
+  "BOT_NAME": "Store-Boosting",
+  "BOT_AVATAR": "",
+  "DEFAULT_NICKNAME": "BoostStore"
+}

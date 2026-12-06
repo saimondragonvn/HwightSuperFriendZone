@@ -1,0 +1,24 @@
+{
+  "font_style": "normal",
+  "color": "#1E1F22",
+  "ended_color": "#23A559",
+  "emojis": {
+    "header": "",
+    "bullet": "·",
+    "prize": "",
+    "winners": "",
+    "host": "",
+    "time": "",
+    "entries": "",
+    "button": ""
+  },
+  "texts": {
+    "title": "Giveaway",
+    "ended_title": "Kết thúc",
+    "reroll_title": "Reroll",
+    "button_label": "Tham gia",
+    "footer": "",
+    "claim_note": "Mở ticket để nhận.",
+    "banner_url": ""
+  }
+}

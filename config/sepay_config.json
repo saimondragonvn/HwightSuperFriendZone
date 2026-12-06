@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "only_transfer_in": true,
+  "check_exact_amount": true,
+  "auto_vip_credit": true,
+  "guild_channels": {}
+}

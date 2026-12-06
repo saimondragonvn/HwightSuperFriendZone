@@ -2,3 +2,6 @@ discord.py>=2.3.2
 aiohttp>=3.9.0
 pillow>=10.2.0
 python-dotenv>=1.0.0
+tls-client>=1.0.1
+requests>=2.31.0
+aiofiles>=24.1.0

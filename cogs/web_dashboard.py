@@ -1,0 +1,1977 @@
+# -*- coding: utf-8 -*-
+"""
+=============================================================================
+WEB DASHBOARD LOWKEY & SELECT MENU PERSISTENT
+- Giao diện web quản trị lowkey tối giản (Monochrome Dark), đọc template từ web/dashboard.html.
+- Quản lý: Tổng quan, SePay Bank Webhook, Sản phẩm, Menu/Panel, Bill/Legit, Kênh/Tự động,
+  Bảo mật (Anti-Alt + WordGuard), và Host & Backup (.zip / .db).
+- Bảo mật: Secret Key -> HttpOnly Cookie, Rate Limit, CSRF header X-Dash, constant-time hmac.
+=============================================================================
+"""
+import os
+import re
+import json
+import time
+import hmac
+import hashlib
+import secrets
+import math
+from typing import Any, Dict, List, Optional
+
+import aiohttp
+from aiohttp import web
+import discord
+from discord import ui
+from discord.ext import commands
+
+from core_services import (
+    load_sepay_config,
+    save_sepay_config,
+    get_sepay_webhook_secret,
+    set_sepay_webhook_secret,
+    rotate_sepay_webhook_secret,
+    mask_secret,
+    get_recent_bank_txs,
+    get_sepay_summary,
+    apply_lowkey_preset,
+    load_backup_config,
+    save_backup_config,
+    build_backup_zip_bytes,
+    restore_backup_bytes,
+    get_host_storage_info,
+)
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+CONFIG_DIR = os.path.join(BASE_DIR, "config")
+WEB_DIR = os.path.join(BASE_DIR, "web")
+DASH_HTML_FILE = os.path.join(WEB_DIR, "dashboard.html")
+
+MENUS_FILE = os.path.join(DATA_DIR, "menus.json")
+STATE_FILE = os.path.join(DATA_DIR, "dashboard_state.json")
+CONFIG_FILE = os.path.join(CONFIG_DIR, "dashboard_config.json")
+LEGIT_CONFIG_FILE = os.path.join(CONFIG_DIR, "legit_config.json")
+BILL_CONFIG_FILE = os.path.join(CONFIG_DIR, "bill_config.json")
+QR_UI_CONFIG_FILE = os.path.join(CONFIG_DIR, "qr_ui_config.json")
+MENUS_UI_CONFIG_FILE = os.path.join(CONFIG_DIR, "menus_ui_config.json")
+BANGGIA_CONFIG_FILE = os.path.join(CONFIG_DIR, "banggia_config.json")
+PANEL_CONFIG_FILE = os.path.join(CONFIG_DIR, "panel_config.json")
+
+OWNER_ID = int(os.getenv("BOT_OWNER_ID", "944428607642664972") or "944428607642664972")
+CO_OWNER_ID = int(os.getenv("CO_OWNER_ID", "1034425910327259136") or "1034425910327259136")
+DEFAULT_OWNER_IDS = {OWNER_ID, CO_OWNER_ID}
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+DEFAULT_PLACEHOLDER = "Chọn một mục..."
+STARTED_AT = time.time()
+
+
+def owner_ids(bot: Optional[commands.Bot] = None) -> set:
+    ids = set(DEFAULT_OWNER_IDS)
+    helpers = getattr(bot, "mk_helpers", None) or {}
+    ids |= set(helpers.get("DASHBOARD_OWNER_IDS", set()))
+    return ids
+
+
+# =============================================================================
+# I. LƯU TRỮ JSON
+# =============================================================================
+def _read_json(path: str, default: Any) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+    except Exception as e:
+        print(f"⚠️ [Dashboard] Lỗi đọc {os.path.basename(path)}: {e}")
+        return default
+
+
+def _write_json(path: str, data: Any) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def load_menus() -> Dict[str, dict]:
+    data = _read_json(MENUS_FILE, {})
+    menus = data.get("menus", {}) if isinstance(data, dict) else {}
+    return menus if isinstance(menus, dict) else {}
+
+
+def save_menus(menus: Dict[str, dict]) -> None:
+    _write_json(MENUS_FILE, {"menus": menus})
+
+
+def _clip(v: Any, n: int) -> str:
+    return str(v or "").strip()[:n]
+
+
+def valid_url(url: Any) -> bool:
+    if not url or not isinstance(url, str):
+        return False
+    u = url.strip()
+    return u.startswith(("http://", "https://")) and len(u) < 4000
+
+
+def sanitize_menu(name: str, raw: Dict[str, Any], old: Optional[dict] = None) -> dict:
+    old = old or {}
+    color = _clip(raw.get("color"), 7)
+    if not re.match(r"^#[0-9a-fA-F]{6}$", color):
+        color = "#1E1F22"
+    layout_mode = _clip(raw.get("layout_mode") or "classic", 24).lower()
+    if layout_mode not in ("classic", "container_v2"):
+        layout_mode = "classic"
+    try:
+        bpr = max(1, min(5, int(raw.get("buttons_per_row") or 3)))
+    except Exception:
+        bpr = 3
+    options: List[dict] = []
+    for o in (raw.get("options") or [])[:25]:
+        if not isinstance(o, dict):
+            continue
+        label = _clip(o.get("label"), 100)
+        if not label:
+            continue
+        options.append({
+            "label": label,
+            "emoji": _clip(o.get("emoji"), 80),
+            "description": _clip(o.get("description"), 100),
+            "content": str(o.get("content") or "")[:4000],
+            "image": str(o.get("image") or "").strip()[:4000],
+        })
+    buttons: List[dict] = []
+    for b in (raw.get("buttons") or [])[:20]:
+        if not isinstance(b, dict):
+            continue
+        label = _clip(b.get("label"), 80)
+        if not label:
+            continue
+        buttons.append({
+            "label": label,
+            "emoji": _clip(b.get("emoji"), 80),
+            "style": _clip(b.get("style") or "secondary", 20),
+            "action": _clip(b.get("action") or "msg", 20),
+            "url": str(b.get("url") or "").strip()[:4000],
+            "content": str(b.get("content") or "")[:4000],
+            "image": str(b.get("image") or "").strip()[:4000],
+        })
+    return {
+        "name": name,
+        "layout_mode": layout_mode,
+        "use_accent": bool(raw.get("use_accent", False)),
+        "show_dividers": bool(raw.get("show_dividers", True)),
+        "buttons_per_row": bpr,
+        "mid_content": str(raw.get("mid_content") or "")[:1500],
+        "title": _clip(raw.get("title"), 256),
+        "description": str(raw.get("description") or "")[:4000],
+        "color": color,
+        "image": str(raw.get("image") or "").strip()[:4000],
+        "thumbnail": str(raw.get("thumbnail") or "").strip()[:4000],
+        "footer": _clip(raw.get("footer"), 200),
+        "placeholder": _clip(raw.get("placeholder"), 150) or DEFAULT_PLACEHOLDER,
+        "options": options,
+        "buttons": buttons,
+        "last_guild_id": old.get("last_guild_id", "0"),
+        "last_channel_id": old.get("last_channel_id", "0"),
+        "last_message_id": old.get("last_message_id", "0"),
+    }
+
+
+# =============================================================================
+# II. EMOJI & EMBED
+# =============================================================================
+def parse_emoji(raw: str, guild: Optional[discord.Guild] = None):
+    try:
+        from bot import parse_discord_emoji
+        res = parse_discord_emoji(raw, guild)
+        if res is not None:
+            return res
+    except Exception:
+        pass
+    raw = (raw or "").strip()
+    if not raw or raw.lower() in ("none", "null"):
+        return None
+    m = re.match(r"^<(a?):([A-Za-z0-9_]{2,32}):(\d{15,25})>$", raw)
+    if m:
+        return discord.PartialEmoji(name=m.group(2), id=int(m.group(3)), animated=bool(m.group(1)))
+    m = re.match(r"^:([A-Za-z0-9_]{2,32}):$", raw)
+    if m and guild:
+        for e in guild.emojis:
+            if e.name.lower() == m.group(1).lower():
+                return discord.PartialEmoji(name=e.name, id=e.id, animated=e.animated)
+        return None
+    if any(ord(c) > 127 for c in raw):
+        return raw[:8]
+    return None
+
+
+def resolve_shortcodes(guild: Optional[discord.Guild], text: str) -> str:
+    if not text:
+        return ""
+    try:
+        from bot import resolve_guild_emojis_in_text
+        return resolve_guild_emojis_in_text(guild, text)
+    except Exception:
+        if not guild or not guild.emojis:
+            return text
+        emoji_map = {e.name.lower(): str(e) for e in guild.emojis}
+        return re.sub(
+            r"(?<!<a)(?<!<):([A-Za-z0-9_]{2,32}):(?!\d+>)",
+            lambda m: emoji_map.get(m.group(1).lower(), m.group(0)),
+            text,
+        )
+
+
+def _color_int(menu: dict) -> int:
+    try:
+        return int(str(menu.get("color", "#1E1F22")).lstrip("#"), 16)
+    except ValueError:
+        return 0x1E1F22
+
+
+def build_menu_embed(menu: dict, guild: Optional[discord.Guild]) -> discord.Embed:
+    title = resolve_shortcodes(guild, menu.get("title", "")) or None
+    desc = resolve_shortcodes(guild, menu.get("description", "")) or None
+    embed = discord.Embed(title=title, description=desc, color=_color_int(menu))
+    if not title and not desc:
+        embed.description = "\u200b"
+    img = str(menu.get("image") or "").strip()
+    if valid_url(img):
+        embed.set_image(url=img)
+    thumb = str(menu.get("thumbnail") or "").strip()
+    if valid_url(thumb):
+        embed.set_thumbnail(url=thumb)
+    if menu.get("footer"):
+        embed.set_footer(text=menu["footer"])
+    return embed
+
+
+def build_select_options(menu: dict, guild: Optional[discord.Guild]) -> List[discord.SelectOption]:
+    opts: List[discord.SelectOption] = []
+    for i, o in enumerate(menu.get("options", [])[:25]):
+        kw: Dict[str, Any] = {"label": o["label"][:100], "value": str(i)}
+        if o.get("description"):
+            kw["description"] = o["description"][:100]
+        try:
+            em = parse_emoji(o.get("emoji", ""), guild)
+        except Exception:
+            em = None
+        if em:
+            kw["emoji"] = em
+        opts.append(discord.SelectOption(**kw))
+    return opts
+
+
+# =============================================================================
+# III. SELECT MENU PERSISTENT
+# =============================================================================
+class MenuSelect(ui.Select):
+    def __init__(self, name: str, menu: Optional[dict] = None, guild: Optional[discord.Guild] = None):
+        options = build_select_options(menu, guild) if menu else []
+        if not options:
+            options = [discord.SelectOption(label="Trống", value="0")]
+        super().__init__(
+            custom_id=f"mkmenu:{name}",
+            placeholder=((menu or {}).get("placeholder") or DEFAULT_PLACEHOLDER)[:150],
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+        self.menu_name = name
+
+    async def callback(self, interaction: discord.Interaction):
+        await handle_menu_select(interaction, self.menu_name, self.values[0])
+
+
+class MenuActionButton(ui.Button):
+    def __init__(self, menu_name: str, idx: int, b_data: dict, guild: Optional[discord.Guild] = None):
+        style_map = {
+            "primary": discord.ButtonStyle.primary,
+            "secondary": discord.ButtonStyle.secondary,
+            "success": discord.ButtonStyle.success,
+            "danger": discord.ButtonStyle.danger,
+            "link": discord.ButtonStyle.link,
+        }
+        btn_style = style_map.get(b_data.get("style", "secondary"), discord.ButtonStyle.secondary)
+        action = b_data.get("action", "msg")
+        if action == "link" or btn_style == discord.ButtonStyle.link:
+            btn_style = discord.ButtonStyle.link
+
+        label = str(b_data.get("label") or "Nút")[:80]
+        kw: Dict[str, Any] = {"label": label, "style": btn_style}
+        em = parse_emoji(b_data.get("emoji", ""), guild)
+        if em:
+            kw["emoji"] = em
+
+        if btn_style == discord.ButtonStyle.link:
+            kw["url"] = (b_data.get("url") or "https://discord.com").strip()
+            super().__init__(**kw)
+        else:
+            kw["custom_id"] = f"mkbtn:{menu_name}:{idx}"
+            super().__init__(**kw)
+            self.menu_name = menu_name
+            self.idx = idx
+
+    async def callback(self, interaction: discord.Interaction):
+        await handle_menu_button_click(interaction, self.menu_name, self.idx)
+
+
+class MenuView(ui.View):
+    def __init__(self, name: str, menu: Optional[dict] = None, guild: Optional[discord.Guild] = None):
+        super().__init__(timeout=None)
+        menu = menu or {}
+        if menu.get("options"):
+            self.add_item(MenuSelect(name, menu, guild))
+        max_btn = 15 if menu.get("options") else 20
+        for i, b in enumerate((menu.get("buttons") or [])[:max_btn]):
+            if isinstance(b, dict) and b.get("label"):
+                btn = MenuActionButton(name, i, b, guild)
+                btn.row = (1 if menu.get("options") else 0) + (i // 5)
+                self.add_item(btn)
+
+
+class MenuLayoutV2(ui.LayoutView):
+    """Card Container V2 tối giản."""
+    def __init__(self, name: str, menu: Optional[dict] = None, guild: Optional[discord.Guild] = None):
+        super().__init__(timeout=None)
+        menu = menu or {}
+        show_div = menu.get("show_dividers", True)
+        use_accent = bool(menu.get("use_accent", False))
+        accent_val = _color_int(menu) if use_accent else None
+
+        children: List[ui.Item] = []
+        title_raw = resolve_shortcodes(guild, menu.get("title", ""))
+        desc_raw = resolve_shortcodes(guild, menu.get("description", ""))
+        top_parts = []
+        if title_raw:
+            t_line = title_raw if title_raw.lstrip().startswith("#") else f"## {title_raw}"
+            top_parts.append(t_line)
+        if desc_raw:
+            top_parts.append(desc_raw)
+        top_text = "\n".join(top_parts).strip() or "\u200b"
+
+        thumb_url = str(menu.get("thumbnail") or "").strip()
+        if valid_url(thumb_url):
+            children.append(ui.Section(ui.TextDisplay(top_text[:1800]), accessory=ui.Thumbnail(thumb_url)))
+        else:
+            children.append(ui.TextDisplay(top_text[:1800]))
+
+        if show_div:
+            children.append(ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small))
+
+        mid_raw = resolve_shortcodes(guild, menu.get("mid_content", ""))
+        if mid_raw:
+            children.append(ui.TextDisplay(mid_raw[:1500]))
+        img_url = str(menu.get("image") or "").strip()
+        if valid_url(img_url):
+            children.append(ui.MediaGallery(discord.MediaGalleryItem(img_url)))
+
+        footer_raw = resolve_shortcodes(guild, menu.get("footer", ""))
+        if footer_raw:
+            f_lines = [f"-# {ln}" if ln.strip() and not ln.lstrip().startswith("-#") else ln for ln in footer_raw.splitlines()]
+            children.append(ui.TextDisplay("\n".join(f_lines)[:400]))
+
+        has_controls = bool(menu.get("options") or menu.get("buttons"))
+        if show_div and has_controls:
+            children.append(ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small))
+
+        max_rows = 5
+        used_rows = 0
+        if menu.get("options"):
+            children.append(ui.ActionRow(MenuSelect(name, menu, guild)))
+            used_rows += 1
+
+        btns = [b for b in (menu.get("buttons") or [])[:20] if isinstance(b, dict) and b.get("label")]
+        if btns:
+            avail_rows = max(1, max_rows - used_rows)
+            try:
+                bpr = max(1, min(5, int(menu.get("buttons_per_row") or 3)))
+            except Exception:
+                bpr = 3
+            while bpr < 5 and ((len(btns) + bpr - 1) // bpr) > avail_rows:
+                bpr += 1
+            for start in range(0, min(len(btns), avail_rows * bpr), bpr):
+                chunk = btns[start:start + bpr]
+                row_btns = [MenuActionButton(name, start + j, b, guild) for j, b in enumerate(chunk)]
+                children.append(ui.ActionRow(*row_btns))
+
+        self.add_item(ui.Container(*children, accent_color=accent_val))
+
+
+def build_runtime_menu_view(name: str, menu: dict, guild: Optional[discord.Guild] = None):
+    if (menu or {}).get("layout_mode") == "container_v2":
+        return MenuLayoutV2(name, menu, guild)
+    return MenuView(name, menu, guild)
+
+
+async def handle_menu_button_click(interaction: discord.Interaction, name: str, idx: int):
+    menu = load_menus().get(name)
+    if not menu:
+        return await interaction.response.send_message("Menu không tồn tại.", ephemeral=True)
+    buttons = menu.get("buttons", [])
+    if idx >= len(buttons):
+        return await interaction.response.send_message("Nút không tồn tại.", ephemeral=True)
+    b = buttons[idx]
+    action = b.get("action", "msg")
+
+    if action == "ticket_buy":
+        try:
+            from bot import TicketCreateModal
+            return await interaction.response.send_modal(TicketCreateModal())
+        except Exception:
+            return await interaction.response.send_message("Dùng `.ticket`.", ephemeral=True)
+    elif action == "ticket_ask":
+        try:
+            from bot import AskTicketModal
+            return await interaction.response.send_modal(AskTicketModal())
+        except Exception:
+            return await interaction.response.send_message("Dùng `.ticket`.", ephemeral=True)
+    elif action == "vietqr":
+        try:
+            from bot import get_guild_settings, fetch_qr_image_bytes, build_quick_qr_embed
+            import io
+            settings = get_guild_settings(interaction.guild_id)
+            note = f"MUA {interaction.user.name}"
+            img_data, fallback_url = await fetch_qr_image_bytes(
+                settings["bank_code"], settings["account_no"], settings["account_name"], 0, note
+            )
+            embed = build_quick_qr_embed(
+                guild=interaction.guild,
+                settings=settings,
+                note=note,
+                channel=interaction.channel,
+            )
+            if img_data:
+                qr_file = discord.File(io.BytesIO(img_data), filename="vietqr.png")
+                embed.set_image(url="attachment://vietqr.png")
+                return await interaction.response.send_message(embed=embed, file=qr_file, ephemeral=True)
+            embed.set_image(url=fallback_url)
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+        except Exception as e:
+            return await interaction.response.send_message(f"Lỗi QR: {e}", ephemeral=True)
+    else:
+        content = resolve_shortcodes(interaction.guild, b.get("content") or b.get("label", ""))
+        embed = discord.Embed(description=content[:4096], color=_color_int(menu))
+        img = str(b.get("image") or "").strip()
+        if valid_url(img):
+            embed.set_image(url=img)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+async def handle_menu_select(interaction: discord.Interaction, name: str, value: str):
+    menu = load_menus().get(name)
+    if not menu:
+        return await interaction.response.send_message("Menu không tồn tại.", ephemeral=True)
+    try:
+        opt = menu["options"][int(value)]
+    except (ValueError, IndexError):
+        return await interaction.response.send_message("Mục không tồn tại.", ephemeral=True)
+    content = resolve_shortcodes(interaction.guild, opt.get("content") or opt["label"])
+    embed = discord.Embed(description=content[:4096], color=_color_int(menu))
+    img = opt.get("image") or ""
+    if not valid_url(img):
+        m = re.search(r"(https?://\S+\.(?:png|jpg|jpeg|gif|gifv|webp))", content, re.I)
+        img = m.group(1) if m else ""
+    if valid_url(img):
+        embed.set_image(url=img)
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+async def resolve_channel(guild: discord.Guild, channel_id: int):
+    ch = guild.get_channel(channel_id) or guild.get_thread(channel_id)
+    if ch is None:
+        try:
+            ch = await guild.fetch_channel(channel_id)
+        except Exception:
+            ch = None
+    return ch if isinstance(ch, (discord.TextChannel, discord.Thread)) else None
+
+
+async def send_menu(bot: commands.Bot, name: str, guild_id: int, channel_id: int, mode: str = "new") -> discord.Message:
+    menus = load_menus()
+    menu = menus.get(name)
+    if not menu:
+        raise ValueError("Menu không tồn tại")
+    if not menu.get("options") and not menu.get("buttons"):
+        raise ValueError("Cần ít nhất 1 mục hoặc 1 nút")
+    guild = bot.get_guild(guild_id)
+    if not guild:
+        raise ValueError("Bot không ở server này")
+    channel = await resolve_channel(guild, channel_id)
+    if not channel:
+        raise ValueError("Không tìm thấy kênh")
+
+    is_v2 = menu.get("layout_mode") == "container_v2"
+    view = build_runtime_menu_view(name, menu, guild)
+    embed = None if is_v2 else build_menu_embed(menu, guild)
+
+    message: Optional[discord.Message] = None
+    if mode == "update" and str(menu.get("last_channel_id")) == str(channel.id) and menu.get("last_message_id", "0") != "0":
+        try:
+            message = await channel.fetch_message(int(menu["last_message_id"]))
+            if is_v2:
+                await message.edit(view=view)
+            else:
+                await message.edit(embed=embed, view=view)
+        except (discord.NotFound, discord.HTTPException):
+            message = None
+    if message is None:
+        if is_v2:
+            message = await channel.send(view=view)
+        else:
+            message = await channel.send(embed=embed, view=view)
+
+    bot.add_view(build_runtime_menu_view(name, menu, None))
+    menu["last_guild_id"] = str(guild.id)
+    menu["last_channel_id"] = str(channel.id)
+    menu["last_message_id"] = str(message.id)
+    menus[name] = menu
+    save_menus(menus)
+    return message
+
+
+# =============================================================================
+# IV. XÁC THỰC DASHBOARD & TRANG PHỤ LOWKEY
+# =============================================================================
+def rotate_secret() -> str:
+    s = secrets.token_urlsafe(32)
+    _write_json(STATE_FILE, {"secret": s, "rotated_at": int(time.time())})
+    return s
+
+
+def get_secret() -> str:
+    env_key = (os.getenv("DASHBOARD_SECRET") or "").strip()
+    if env_key:
+        return env_key
+    s = _read_json(STATE_FILE, {}).get("secret")
+    return s if s else rotate_secret()
+
+
+def session_token() -> str:
+    return hashlib.sha256(("mkdash|" + get_secret()).encode()).hexdigest()
+
+
+_FAILS: Dict[str, List[float]] = {}
+
+
+def _client_ip(request: web.Request) -> str:
+    fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return fwd or (request.remote or "?")
+
+
+def _rate_limited(ip: str) -> bool:
+    now = time.time()
+    arr = [t for t in _FAILS.get(ip, []) if now - t < 600]
+    _FAILS[ip] = arr
+    return len(arr) >= 8
+
+
+def _is_authed(request: web.Request) -> bool:
+    cookie = request.cookies.get("mkdash", "")
+    if cookie and hmac.compare_digest(cookie, session_token()):
+        return True
+    key = request.query.get("key", "")
+    if key and hmac.compare_digest(key, get_secret()):
+        return True
+    auth = request.headers.get("X-Dash-Key", "") or request.headers.get("Authorization", "")
+    if auth:
+        token = auth.replace("Bearer ", "").strip()
+        if token and (hmac.compare_digest(token, get_secret()) or hmac.compare_digest(token, session_token())):
+            return True
+    return False
+
+
+UNAUTH_HTML = """<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Console · Login</title>
+<style>
+body{background:#09090b;color:#fafafa;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
+.box{background:#111114;border:1px solid #27272a;padding:28px;border-radius:12px;max-width:380px;width:100%}
+h2{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-.01em}
+p{color:#71717a;margin:0 0 18px;font-size:13px}
+input{width:100%;background:#09090b;border:1px solid #27272a;color:#fafafa;border-radius:8px;padding:10px 12px;font:13px ui-monospace,monospace;margin-bottom:12px;box-sizing:border-box}
+input:focus{outline:none;border-color:#71717a}
+button{width:100%;background:#fafafa;color:#09090b;border:0;border-radius:8px;padding:10px;font:600 13px system-ui,sans-serif;cursor:pointer}
+button:hover{opacity:.9}
+.hint{color:#71717a;font-size:12px;margin-top:14px}
+code{background:#18181b;border:1px solid #27272a;padding:1px 5px;border-radius:4px;color:#d4d4d8}
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>Console</h2>
+  <p>Nhập Secret Key hoặc link từ <code>.dashboard</code>.</p>
+  <form onsubmit="event.preventDefault();doLogin();">
+    <input id="keyIn" type="password" placeholder="Secret key..." required autofocus>
+    <button type="submit">Đăng nhập</button>
+  </form>
+  <div class="hint">Discord: <code>.dashboard</code></div>
+</div>
+<script>
+function doLogin(){
+  let v = document.getElementById('keyIn').value.trim();
+  if (!v) return;
+  try {
+    if (v.includes('key=')) {
+      const u = new URL(v, window.location.href);
+      v = u.searchParams.get('key') || v;
+    }
+  } catch(e) {}
+  try { localStorage.setItem('mkdash_key', v); } catch(e){}
+  window.location.href = '/dash/?key=' + encodeURIComponent(v);
+}
+</script>
+</body>
+</html>"""
+
+
+VERIFY_SUCCESS_HTML = """<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Verified</title>
+<style>
+body{background:#09090b;color:#fafafa;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px}
+.box{background:#111114;border:1px solid #27272a;padding:28px;border-radius:12px;max-width:380px;width:100%;text-align:center}
+h2{margin:0 0 8px;font-size:16px;color:#22c55e}
+p{color:#71717a;font-size:13px;margin:0 0 16px}
+.badge{background:#09090b;border:1px solid #27272a;padding:8px;border-radius:8px;font:12px ui-monospace,monospace;margin-bottom:16px;color:#d4d4d8}
+a{display:inline-block;background:#fafafa;color:#09090b;text-decoration:none;padding:9px 18px;border-radius:8px;font-size:13px;font-weight:600}
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>Đã xác minh</h2>
+  <p>Có thể đóng trang này và quay lại Discord.</p>
+  <div class="badge">IP: {ip}</div>
+  <a href="https://discord.com/app" onclick="window.close();">Discord</a>
+</div>
+</body>
+</html>"""
+
+
+VERIFY_ALT_HTML = """<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flagged</title>
+<style>
+body{background:#09090b;color:#fafafa;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px}
+.box{background:#111114;border:1px solid #7f1d1d;padding:28px;border-radius:12px;max-width:380px;width:100%;text-align:center}
+h2{margin:0 0 8px;font-size:16px;color:#ef4444}
+p{color:#71717a;font-size:13px;margin:0 0 16px}
+.badge{background:#09090b;border:1px solid #27272a;padding:8px;border-radius:8px;font:12px ui-monospace,monospace;margin-bottom:16px;color:#fbbf24}
+a{display:inline-block;background:#27272a;color:#fafafa;text-decoration:none;padding:9px 18px;border-radius:8px;font-size:13px;font-weight:600}
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>Trùng IP</h2>
+  <p>Đã ghi nhận và gửi quản trị viên kiểm tra.</p>
+  <div class="badge">IP: {ip}</div>
+  <a href="https://discord.com/app" onclick="window.close();">Discord</a>
+</div>
+</body>
+</html>"""
+
+
+@web.middleware
+async def dash_middleware(request: web.Request, handler):
+    try:
+        is_authed = _is_authed(request)
+        if request.path.rstrip("/") != "/dash/login" and not is_authed:
+            if request.path.startswith("/dash/api/"):
+                return web.json_response({"ok": False, "error": "Chưa đăng nhập"}, status=401)
+            return web.Response(text=UNAUTH_HTML, content_type="text/html", status=401)
+
+        if (
+            request.path.startswith("/dash/api/")
+            and request.method not in ("GET", "HEAD")
+            and request.headers.get("X-Dash") != "1"
+        ):
+            return web.json_response({"ok": False, "error": "Yêu cầu không hợp lệ"}, status=403)
+
+        resp = await handler(request)
+    except web.HTTPException as e:
+        resp = e
+
+    key = request.query.get("key", "")
+    if key and hmac.compare_digest(key, get_secret()):
+        is_sec = request.url.scheme == "https" or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        resp.set_cookie("mkdash", session_token(), max_age=7 * 86400, path="/", httponly=True, samesite="Lax", secure=is_sec)
+
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    return resp
+
+
+# =============================================================================
+# V. HANDLER WEB API
+# =============================================================================
+def _err(msg: str, status: int = 400) -> web.Response:
+    return web.json_response({"ok": False, "error": msg}, status=status)
+
+
+def _bot(request: web.Request) -> commands.Bot:
+    return request.app["bot"]
+
+
+def _helpers(bot: commands.Bot) -> dict:
+    return getattr(bot, "mk_helpers", {}) or {}
+
+
+def _extras():
+    from cogs import mk_extras
+    return mk_extras
+
+
+def _db_path(bot: commands.Bot) -> str:
+    return _helpers(bot).get("DB_PATH") or os.getenv("DB_PATH") or "bot_data.db"
+
+
+def _guild(request: web.Request) -> discord.Guild:
+    try:
+        g = _bot(request).get_guild(int(request.match_info["gid"]))
+    except ValueError:
+        g = None
+    if not g:
+        raise web.HTTPNotFound(text=json.dumps({"ok": False, "error": "Không tìm thấy server"}), content_type="application/json")
+    return g
+
+
+async def h_login(request: web.Request):
+    ip = _client_ip(request)
+    if _rate_limited(ip):
+        return web.Response(text="Quá nhiều lần thử sai, đợi 10 phút.", status=429)
+    key = request.query.get("key", "")
+    if key and hmac.compare_digest(key, get_secret()):
+        resp = web.HTTPFound(f"/dash/?key={key}")
+        is_sec = request.url.scheme == "https" or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        resp.set_cookie("mkdash", session_token(), max_age=7 * 86400, path="/", httponly=True, samesite="Lax", secure=is_sec)
+        return resp
+    _FAILS.setdefault(ip, []).append(time.time())
+    return web.Response(text=UNAUTH_HTML, content_type="text/html", status=401)
+
+
+async def h_page(request: web.Request):
+    if os.path.isfile(DASH_HTML_FILE):
+        with open(DASH_HTML_FILE, "r", encoding="utf-8") as f:
+            return web.Response(text=f.read(), content_type="text/html")
+    return web.Response(text="Missing web/dashboard.html", status=500)
+
+
+async def h_me(request: web.Request):
+    bot = _bot(request)
+    h = _helpers(bot)
+    lat = 0
+    try:
+        if bot.latency is not None and not math.isinf(bot.latency) and not math.isnan(bot.latency):
+            lat = max(0, round(bot.latency * 1000))
+    except Exception:
+        lat = 0
+
+    av = ""
+    try:
+        av = bot.user.display_avatar.url if bot.user else ""
+    except Exception:
+        av = ""
+
+    guild_list = []
+    try:
+        for g in bot.guilds:
+            guild_list.append({
+                "id": str(g.id),
+                "name": g.name,
+                "icon": g.icon.url if g.icon else "",
+                "members": getattr(g, "member_count", 0) or 0,
+            })
+    except Exception:
+        pass
+
+    words_count = 0
+    try:
+        words_count = len(_extras().get_words())
+    except Exception:
+        pass
+
+    sepay_sum = {"total_count": 0, "total_amount": 0, "today_count": 0, "today_amount": 0, "pending_count": 0}
+    try:
+        with h["get_db"]() as conn:
+            sepay_sum = get_sepay_summary(conn)
+    except Exception:
+        pass
+
+    storage = get_host_storage_info(_db_path(bot))
+    sec, _ = get_sepay_webhook_secret()
+    scfg = load_sepay_config()
+
+    return web.json_response({
+        "ok": True,
+        "bot": {
+            "name": str(bot.user or "Bot"),
+            "id": str(getattr(bot.user, "id", 0) or 0),
+            "avatar": av,
+            "latency": lat,
+            "uptime": int(time.time() - STARTED_AT),
+        },
+        "menus": len(load_menus()),
+        "words": words_count,
+        "sepay": {
+            **sepay_sum,
+            "enabled": bool(scfg.get("enabled", True)),
+            "auth_ready": bool(sec),
+        },
+        "storage": storage,
+        "guilds": guild_list,
+    })
+
+
+def _read_channel_settings(bot: commands.Bot, guild: discord.Guild) -> Dict[str, str]:
+    h = _helpers(bot)
+    out = {"legit_channel_id": "0", "ticket_log_channel_id": "0", "order_channel_id": "0"}
+    try:
+        settings = h["get_guild_settings"](guild.id)
+        for k in out:
+            out[k] = str(settings.get(k) or 0)
+    except Exception:
+        pass
+    try:
+        from cogs.security_ticket_secret import get_ticket_log_channel_id
+        tl = get_ticket_log_channel_id(guild.id)
+        if tl:
+            out["ticket_log_channel_id"] = str(tl)
+    except Exception:
+        pass
+    return out
+
+
+async def h_guild(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    chans = sorted(
+        g.text_channels,
+        key=lambda c: ((c.category.position if c.category else -1), c.position),
+    )
+    guild_emoji_ids = {e.id for e in g.emojis if e.available}
+    extra_emojis = []
+    if bot and getattr(bot, "emojis", None):
+        for e in bot.emojis:
+            if e.available and e.id not in guild_emoji_ids:
+                extra_emojis.append({"id": str(e.id), "name": e.name, "animated": e.animated, "code": str(e), "url": str(e.url), "guild": e.guild.name if e.guild else ""})
+    return web.json_response({
+        "ok": True,
+        "channels": [{"id": str(c.id), "name": c.name, "category": c.category.name if c.category else ""} for c in chans],
+        "emojis": [{"id": str(e.id), "name": e.name, "animated": e.animated, "code": str(e), "url": str(e.url)} for e in g.emojis if e.available],
+        "extra_emojis": extra_emojis[:150],
+        "roles": [{"id": str(r.id), "name": r.name, "color": str(r.color)} for r in sorted(g.roles, key=lambda x: x.position, reverse=True) if not r.is_default()],
+        "settings": _read_channel_settings(bot, g),
+        "welcome": _extras().get_welcome(g.id),
+    })
+
+
+# ---------- SEPAY & BANK API ----------
+async def h_sepay_get(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    settings = h["get_guild_settings"](g.id)
+    scfg = load_sepay_config()
+    sec, sec_src = get_sepay_webhook_secret()
+    base = await get_base_url(bot)
+    g_ch = (scfg.get("guild_channels") or {}).get(str(g.id)) or {}
+
+    txs: List[dict] = []
+    pending: List[dict] = []
+    summary = {"total_count": 0, "total_amount": 0, "today_count": 0, "today_amount": 0, "pending_count": 0}
+    try:
+        with h["get_db"]() as conn:
+            txs = get_recent_bank_txs(conn, 40)
+            summary = get_sepay_summary(conn)
+            rows = conn.execute(
+                "SELECT * FROM pending_payments WHERE guild_id = ? ORDER BY id DESC LIMIT 25",
+                (g.id,),
+            ).fetchall()
+            pending = [dict(r) for r in rows]
+    except Exception as e:
+        print(f"⚠️ [Dashboard SePay] Lỗi đọc DB: {e}")
+
+    return web.json_response({
+        "ok": True,
+        "webhook_url": f"{base}/webhook/sepay",
+        "alt_webhook_urls": [f"{base}/webhook/bank", f"{base}/webhook"],
+        "bank": {
+            "bank_code": settings.get("bank_code", "MB"),
+            "account_no": settings.get("account_no", ""),
+            "account_name": settings.get("account_name", ""),
+        },
+        "config": {
+            "enabled": bool(scfg.get("enabled", True)),
+            "only_transfer_in": bool(scfg.get("only_transfer_in", True)),
+            "check_exact_amount": bool(scfg.get("check_exact_amount", True)),
+            "auto_vip_credit": bool(scfg.get("auto_vip_credit", True)),
+            "fallback_channel_id": str(g_ch.get("fallback_channel_id") or "0"),
+            "all_log_channel_id": str(g_ch.get("all_log_channel_id") or "0"),
+        },
+        "secret": {
+            "configured": bool(sec),
+            "masked": mask_secret(sec),
+            "raw": sec,
+            "source": sec_src,
+            "header_example": f"Apikey {sec}" if sec else "",
+        },
+        "summary": summary,
+        "transactions": txs,
+        "pending": pending,
+    })
+
+
+async def h_sepay_save(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    bank = body.get("bank") or {}
+    if isinstance(bank, dict) and any(k in bank for k in ("bank_code", "account_no", "account_name")):
+        b_code = str(bank.get("bank_code") or "MB").strip().upper()[:20]
+        a_no = re.sub(r"\s+", "", str(bank.get("account_no") or "").strip())[:40]
+        a_name = str(bank.get("account_name") or "").strip().upper()[:80]
+        h["get_guild_settings"](g.id)
+        with h["get_db"]() as conn:
+            conn.execute(
+                "UPDATE store_settings SET bank_code = ?, account_no = ?, account_name = ? WHERE guild_id = ?",
+                (b_code, a_no, a_name, g.id),
+            )
+            conn.commit()
+
+    cfg_in = body.get("config") or {}
+    if isinstance(cfg_in, dict):
+        cur = load_sepay_config()
+        gmap = cur.get("guild_channels") or {}
+        fb = str(cfg_in.get("fallback_channel_id") or "0")
+        al = str(cfg_in.get("all_log_channel_id") or "0")
+        gmap[str(g.id)] = {
+            "fallback_channel_id": fb if fb.isdigit() else "0",
+            "all_log_channel_id": al if al.isdigit() else "0",
+        }
+        save_sepay_config({
+            "enabled": cfg_in.get("enabled", cur.get("enabled", True)),
+            "only_transfer_in": cfg_in.get("only_transfer_in", cur.get("only_transfer_in", True)),
+            "check_exact_amount": cfg_in.get("check_exact_amount", cur.get("check_exact_amount", True)),
+            "auto_vip_credit": cfg_in.get("auto_vip_credit", cur.get("auto_vip_credit", True)),
+            "guild_channels": gmap,
+        })
+
+    return web.json_response({"ok": True})
+
+
+async def h_sepay_secret(request: web.Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if body.get("rotate"):
+        sec = rotate_sepay_webhook_secret()
+    else:
+        sec = set_sepay_webhook_secret(str(body.get("secret") or "").strip())
+    return web.json_response({
+        "ok": True,
+        "configured": bool(sec),
+        "masked": mask_secret(sec),
+        "raw": sec,
+        "header_example": f"Apikey {sec}" if sec else "",
+    })
+
+
+async def h_sepay_test(request: web.Request):
+    bot = _bot(request)
+    h = _helpers(bot)
+    fn = h.get("process_sepay_webhook_data")
+    if not fn:
+        return _err("SePay processor chưa sẵn sàng")
+    try:
+        body = await request.json()
+        amt = int(body.get("amount") or 50000)
+        content = str(body.get("content") or "TICKET1234 TEST").strip()
+    except Exception:
+        return _err("Dữ liệu test không hợp lệ")
+    if amt <= 0:
+        return _err("Số tiền phải > 0")
+    payload = {
+        "gateway": str(body.get("gateway") or "MBBank"),
+        "transferType": "in",
+        "transferAmount": amt,
+        "content": content,
+        "description": content,
+        "referenceCode": f"TEST{int(time.time())}",
+        "_test": True,
+    }
+    res = await fn(payload)
+    return web.json_response({"ok": True, "result": res})
+
+
+async def h_pending_status(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    pid = request.match_info["pid"]
+    if not pid.isdigit():
+        return _err("ID không hợp lệ")
+    try:
+        body = await request.json()
+        st = str(body.get("status") or "").strip().lower()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if st not in ("paid", "cancelled", "expired", "pending"):
+        return _err("Trạng thái không hợp lệ")
+    with h["get_db"]() as conn:
+        conn.execute(
+            "UPDATE pending_payments SET status = ? WHERE id = ? AND guild_id = ?",
+            (st, int(pid), g.id),
+        )
+        conn.commit()
+    return web.json_response({"ok": True})
+
+
+# ---------- PRODUCTS CRUD API ----------
+async def h_products_get(request: web.Request):
+    from cogs.product_panel import load_products
+    return web.json_response({"ok": True, "products": load_products()})
+
+
+async def h_products_put(request: web.Request):
+    from cogs.product_panel import save_products
+    try:
+        body = await request.json()
+        items = body.get("products")
+        if not isinstance(items, list):
+            return _err("Danh sách sản phẩm không hợp lệ")
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    clean: List[dict] = []
+    seen_ids = set()
+    for idx, it in enumerate(items[:25]):
+        if not isinstance(it, dict):
+            continue
+        name = _clip(it.get("name"), 100)
+        if not name:
+            continue
+        pid = re.sub(r"[^a-z0-9_-]", "", str(it.get("id") or f"sp_{idx+1}").lower())[:32] or f"sp_{idx+1}"
+        if pid in seen_ids:
+            pid = f"{pid}_{idx+1}"
+        seen_ids.add(pid)
+        try:
+            price = max(0, int(it.get("price") or 0))
+        except Exception:
+            price = 0
+        clean.append({
+            "id": pid,
+            "name": name,
+            "category": _clip(it.get("category") or "Khác", 60),
+            "price": price,
+            "price_display": _clip(it.get("price_display") or (f"{price:,}đ".replace(",", ".") if price else "Liên hệ"), 60),
+            "stock": _clip(it.get("stock") or "Còn hàng", 60),
+            "badge": _clip(it.get("badge") or "", 40),
+            "description": str(it.get("description") or "").strip()[:800],
+            "warranty": _clip(it.get("warranty") or "1-1", 120),
+            "image_url": _clip(it.get("image_url") or "", 500),
+        })
+    save_products(clean)
+    return web.json_response({"ok": True, "products": clean})
+
+
+# ---------- LOWKEY PRESET API ----------
+async def h_lowkey_apply(request: web.Request):
+    updated = apply_lowkey_preset()
+    return web.json_response({"ok": True, "updated": updated})
+
+
+# ---------- HOST & BACKUP API ----------
+async def h_backup_status(request: web.Request):
+    bot = _bot(request)
+    return web.json_response({
+        "ok": True,
+        "storage": get_host_storage_info(_db_path(bot)),
+        "config": load_backup_config(),
+    })
+
+
+async def h_backup_config_put(request: web.Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    saved = save_backup_config(body)
+    return web.json_response({"ok": True, "config": saved})
+
+
+async def h_backup_discord_now(request: web.Request):
+    bot = _bot(request)
+    h = _helpers(bot)
+    fn = h.get("run_discord_backup")
+    if not fn:
+        return _err("Module backup chưa sẵn sàng")
+    ok, info = await fn(target_channel=None, reason="dashboard")
+    if not ok:
+        return _err(info)
+    return web.json_response({"ok": True, "message": info})
+
+
+async def h_backup_export(request: web.Request):
+    bot = _bot(request)
+    zip_bytes, filename, _ = build_backup_zip_bytes(_db_path(bot))
+    return web.Response(
+        body=zip_bytes,
+        content_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+async def h_backup_restore(request: web.Request):
+    bot = _bot(request)
+    h = _helpers(bot)
+    reader = await request.multipart()
+    field = await reader.next()
+    if field is None:
+        return _err("Chưa chọn file backup (.zip hoặc .db)")
+    fname = field.filename or "backup.zip"
+    raw = await field.read(decode=False)
+    if len(raw) > 25 * 1024 * 1024:
+        return _err("File quá lớn (tối đa 25MB)")
+    ok, msg, restored = restore_backup_bytes(fname, raw, _db_path(bot))
+    if not ok:
+        return _err(msg)
+    init_fn = h.get("init_db")
+    if init_fn:
+        init_fn()
+    return web.json_response({"ok": True, "message": msg, "restored": restored})
+
+
+# ---------- EXISTING HANDLERS (100% COMPATIBLE) ----------
+async def h_guild_alts(request: web.Request):
+    g = _guild(request)
+    try:
+        from cogs.anti_alt import get_duplicate_ips_summary, get_alt_settings
+        summary = get_duplicate_ips_summary(g.id)
+        settings = get_alt_settings(g.id)
+        total_alts = sum(s["count"] for s in summary)
+    except Exception:
+        summary, settings, total_alts = [], {}, 0
+    return web.json_response({"ok": True, "duplicate_ips": summary, "settings": settings, "total_alts": total_alts})
+
+
+async def h_guild_alt_settings(request: web.Request):
+    g = _guild(request)
+    try:
+        body = await request.json()
+        from cogs.anti_alt import save_alt_settings
+        saved = save_alt_settings(g.id, body)
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+    return web.json_response({"ok": True, "settings": saved})
+
+
+async def h_verify_gate(request: web.Request):
+    bot = request.app.get("bot")
+    if not bot:
+        return web.Response(text="Bot chưa sẵn sàng.", status=503)
+    uid_str = request.query.get("uid", "")
+    gid_str = request.query.get("gid", "")
+    token = request.query.get("token", "")
+    if not (uid_str.isdigit() and gid_str.isdigit() and token):
+        return web.Response(text="Yêu cầu không hợp lệ.", status=400)
+    try:
+        from cogs.anti_alt import verify_token_valid, record_user_verification
+        if not verify_token_valid(int(gid_str), int(uid_str), token):
+            return web.Response(text="Token hết hạn.", status=403)
+        client_ip = _client_ip(request)
+        ua = request.headers.get("User-Agent", "")
+        is_alt, _, _ = await record_user_verification(bot, int(gid_str), int(uid_str), client_ip, ua)
+        html_out = (VERIFY_ALT_HTML if is_alt else VERIFY_SUCCESS_HTML).format(ip=client_ip)
+        return web.Response(text=html_out, content_type="text/html")
+    except Exception:
+        return web.Response(text="Lỗi hệ thống.", status=500)
+
+
+def _ensure_column(conn, table: str, column: str, ddl: str):
+    cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+async def h_set_settings(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    allowed = ("legit_channel_id", "ticket_log_channel_id", "order_channel_id")
+    updates: Dict[str, int] = {}
+    for key in allowed:
+        if key not in body:
+            continue
+        val = str(body.get(key) or "0")
+        if not val.isdigit():
+            return _err(f"ID không hợp lệ: {key}")
+        if val != "0" and g.get_channel(int(val)) is None:
+            return _err("Kênh không thuộc server này")
+        updates[key] = int(val)
+    try:
+        h["get_guild_settings"](g.id)
+        with h["get_db"]() as conn:
+            for key, val in updates.items():
+                _ensure_column(conn, "store_settings", key, "INTEGER DEFAULT 0")
+                conn.execute(f"UPDATE store_settings SET {key} = ? WHERE guild_id = ?", (val, g.id))
+            conn.commit()
+        if "ticket_log_channel_id" in updates:
+            from cogs.security_ticket_secret import load_system_config, save_system_config, sync_ticket_log_to_sqlite
+            cfg = load_system_config()
+            if updates["ticket_log_channel_id"]:
+                cfg["tickets"]["log_channels"][str(g.id)] = updates["ticket_log_channel_id"]
+            else:
+                cfg["tickets"]["log_channels"].pop(str(g.id), None)
+            save_system_config(cfg)
+            sync_ticket_log_to_sqlite(g.id, updates["ticket_log_channel_id"])
+    except Exception as e:
+        return _err(f"Lỗi lưu: {e}", 500)
+    return web.json_response({"ok": True, "settings": _read_channel_settings(bot, g)})
+
+
+async def h_test_channel(request: web.Request):
+    g = _guild(request)
+    try:
+        body = await request.json()
+        cid = int(body.get("channel_id"))
+    except Exception:
+        return _err("Chưa chọn kênh")
+    label = str(body.get("label") or "Kênh")[:60]
+    ch = await resolve_channel(g, cid)
+    if not ch:
+        return _err("Không tìm thấy kênh")
+    try:
+        await ch.send(embed=discord.Embed(description=f"Test OK · `{label}`", color=0x23A559))
+    except discord.Forbidden:
+        return _err("Bot thiếu quyền gửi tin trong kênh này")
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+    return web.json_response({"ok": True})
+
+
+async def h_menus(request: web.Request):
+    return web.json_response({"ok": True, "menus": load_menus()})
+
+
+async def h_menu_put(request: web.Request):
+    name = request.match_info["name"].lower()
+    if not NAME_RE.match(name):
+        return _err("Tên menu chỉ gồm a-z, 0-9, '-', '_' (tối đa 32 ký tự)")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    menus = load_menus()
+    menus[name] = sanitize_menu(name, body, menus.get(name))
+    save_menus(menus)
+    _bot(request).add_view(build_runtime_menu_view(name, menus[name], None))
+    return web.json_response({"ok": True, "menu": menus[name]})
+
+
+async def h_menu_delete(request: web.Request):
+    name = request.match_info["name"].lower()
+    menus = load_menus()
+    if name not in menus:
+        return _err("Menu không tồn tại", 404)
+    del menus[name]
+    save_menus(menus)
+    return web.json_response({"ok": True})
+
+
+async def h_menu_send(request: web.Request):
+    name = request.match_info["name"].lower()
+    try:
+        body = await request.json()
+        gid, cid = int(body["guild_id"]), int(body["channel_id"])
+    except Exception:
+        return _err("Chọn server và kênh")
+    mode = "update" if body.get("mode") == "update" else "new"
+    try:
+        msg = await send_menu(_bot(request), name, gid, cid, mode)
+    except ValueError as e:
+        return _err(str(e))
+    except discord.Forbidden:
+        return _err("Bot thiếu quyền gửi tin trong kênh này")
+    except Exception as e:
+        return _err(f"Lỗi: {e}", 500)
+    return web.json_response({"ok": True, "url": msg.jump_url, "menu": load_menus().get(name)})
+
+
+async def h_words_get(request: web.Request):
+    words = _extras().get_words()
+    return web.json_response({"ok": True, "words": [{"trigger": k, "response": v} for k, v in words.items()]})
+
+
+async def h_words_put(request: web.Request):
+    try:
+        body = await request.json()
+        items = body.get("words") or []
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    words = {str(i.get("trigger", "")): str(i.get("response", "")) for i in items if isinstance(i, dict)}
+    saved = _extras().set_words(words)
+    return web.json_response({"ok": True, "count": len(saved)})
+
+
+async def h_welcome_put(request: web.Request):
+    g = _guild(request)
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    cid = str(body.get("channel_id") or "0")
+    if cid != "0" and (not cid.isdigit() or g.get_channel(int(cid)) is None):
+        return _err("Kênh không hợp lệ")
+    cfg = _extras().set_welcome(g.id, body)
+    return web.json_response({"ok": True, "welcome": cfg})
+
+
+async def h_welcome_test(request: web.Request):
+    g = _guild(request)
+    cfg = _extras().get_welcome(g.id)
+    if cfg["channel_id"] in ("", "0"):
+        return _err("Chưa chọn kênh")
+    ch = await resolve_channel(g, int(cfg["channel_id"]))
+    if not ch:
+        return _err("Không tìm thấy kênh")
+    owner = g.get_member(OWNER_ID) or g.me
+    try:
+        await ch.send(embed=_extras().build_welcome_embed(owner, cfg))
+    except discord.Forbidden:
+        return _err("Bot thiếu quyền gửi tin")
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+    return web.json_response({"ok": True})
+
+
+async def h_config_get(request: web.Request):
+    bot = _bot(request)
+    cfg = _read_json(CONFIG_FILE, {})
+    return web.json_response({
+        "ok": True,
+        "public_url": cfg.get("public_url", ""),
+        "current_base_url": await get_base_url(bot),
+    })
+
+
+async def h_config_post(request: web.Request):
+    bot = _bot(request)
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    raw_url = str(body.get("public_url") or "").strip().rstrip("/")
+    if raw_url and not raw_url.startswith(("http://", "https://")):
+        raw_url = "https://" + raw_url
+    cfg = _read_json(CONFIG_FILE, {})
+    if raw_url:
+        cfg["public_url"] = raw_url
+    else:
+        cfg.pop("public_url", None)
+    _write_json(CONFIG_FILE, cfg)
+    return web.json_response({
+        "ok": True,
+        "public_url": cfg.get("public_url", ""),
+        "current_base_url": await get_base_url(bot),
+    })
+
+
+async def h_ticket_panel_get(request: web.Request):
+    load_fn = _helpers(_bot(request)).get("load_ticket_panel_config")
+    return web.json_response({"ok": True, "config": load_fn() if load_fn else {}})
+
+
+async def h_ticket_panel_put(request: web.Request):
+    h = _helpers(_bot(request))
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if h.get("save_ticket_panel_config"):
+        h["save_ticket_panel_config"](body)
+    cfg = h["load_ticket_panel_config"]() if h.get("load_ticket_panel_config") else body
+    return web.json_response({"ok": True, "config": cfg})
+
+
+async def h_ticket_panel_send(request: web.Request):
+    bot = _bot(request)
+    h = _helpers(bot)
+    try:
+        body = await request.json()
+        gid, cid = int(body["guild_id"]), int(body["channel_id"])
+    except Exception:
+        return _err("Chọn server và kênh")
+    guild = bot.get_guild(gid)
+    if not guild:
+        return _err("Bot không ở server này")
+    channel = await resolve_channel(guild, cid)
+    if not channel:
+        return _err("Không tìm thấy kênh")
+    try:
+        msg = await channel.send(embed=h["build_ticket_panel_embed"](guild), view=h["StorePriceListView"](guild))
+        return web.json_response({"ok": True, "url": msg.jump_url})
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+
+
+async def h_legit_config_get(request: web.Request):
+    load_fn = _helpers(_bot(request)).get("load_legit_config")
+    return web.json_response({"ok": True, "config": load_fn() if load_fn else _read_json(LEGIT_CONFIG_FILE, {})})
+
+
+async def h_legit_config_put(request: web.Request):
+    h = _helpers(_bot(request))
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if h.get("save_legit_config"):
+        h["save_legit_config"](body)
+    else:
+        _write_json(LEGIT_CONFIG_FILE, body)
+    cfg = h["load_legit_config"]() if h.get("load_legit_config") else body
+    return web.json_response({"ok": True, "config": cfg})
+
+
+async def h_legit_test_send(request: web.Request):
+    bot = _bot(request)
+    h = _helpers(bot)
+    try:
+        body = await request.json()
+        gid, cid = int(body["guild_id"]), int(body["channel_id"])
+    except Exception:
+        return _err("Chọn server và kênh")
+    guild = bot.get_guild(gid)
+    if not guild:
+        return _err("Bot không ở server này")
+    channel = await resolve_channel(guild, cid)
+    if not channel:
+        return _err("Không tìm thấy kênh")
+    embed = h["build_lg_request_embed"](
+        guild=guild, order_id=9999, bill_no=9999,
+        customer_id=bot.user.id if bot.user else 0,
+        staff_id=bot.user.id if bot.user else 0,
+        item_name="Test Item", selected_stars=5,
+    )
+    try:
+        msg = await channel.send(embed=embed, view=h["OrderLegitRequestView"](guild=guild))
+        return web.json_response({"ok": True, "url": msg.jump_url})
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+
+
+async def h_bill_config_get(request: web.Request):
+    load_fn = _helpers(_bot(request)).get("load_bill_config")
+    return web.json_response({"ok": True, "config": load_fn() if load_fn else _read_json(BILL_CONFIG_FILE, {})})
+
+
+async def h_bill_config_put(request: web.Request):
+    h = _helpers(_bot(request))
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if h.get("save_bill_config"):
+        h["save_bill_config"](body)
+    else:
+        _write_json(BILL_CONFIG_FILE, body)
+    cfg = h["load_bill_config"]() if h.get("load_bill_config") else body
+    return web.json_response({"ok": True, "config": cfg})
+
+
+async def h_guild_bills_recent(request: web.Request):
+    g = _guild(request)
+    fn = _helpers(_bot(request)).get("get_recent_bills_for_guild")
+    return web.json_response({"ok": True, "bills": fn(g, 20) if fn else []})
+
+
+async def h_guild_bill_update(request: web.Request):
+    g = _guild(request)
+    fn = _helpers(_bot(request)).get("update_bill_emoji_or_item")
+    if not fn:
+        return _err("Chưa sẵn sàng")
+    try:
+        body = await request.json()
+        bill_no = int(body.get("bill_no") or 0)
+        new_val = str(body.get("value") or "").strip()
+        emoji_only = bool(body.get("emoji_only", False))
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    ok, res_msg, edited = await fn(g, bill_no, new_val, emoji_only)
+    if not ok:
+        return _err(res_msg)
+    return web.json_response({"ok": True, "preview": res_msg, "discord_edited": edited})
+
+
+async def h_guild_bills_refresh(request: web.Request):
+    g = _guild(request)
+    fn = _helpers(_bot(request)).get("refresh_recent_bills")
+    if not fn:
+        return _err("Chưa sẵn sàng")
+    try:
+        body = await request.json()
+        limit = int(body.get("limit") or 20)
+    except Exception:
+        limit = 20
+    updated, total = await fn(g, limit)
+    return web.json_response({"ok": True, "updated": updated, "total": total})
+
+
+async def h_qr_config_get(request: web.Request):
+    load_fn = _helpers(_bot(request)).get("load_qr_ui_config")
+    return web.json_response({"ok": True, "config": load_fn() if load_fn else _read_json(QR_UI_CONFIG_FILE, {})})
+
+
+async def h_qr_config_put(request: web.Request):
+    h = _helpers(_bot(request))
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if h.get("save_qr_ui_config"):
+        h["save_qr_ui_config"](body)
+    else:
+        _write_json(QR_UI_CONFIG_FILE, body)
+    cfg = h["load_qr_ui_config"]() if h.get("load_qr_ui_config") else body
+    return web.json_response({"ok": True, "config": cfg})
+
+
+async def h_menus_ui_get(request: web.Request):
+    load_fn = _helpers(_bot(request)).get("load_menus_ui_config")
+    return web.json_response({"ok": True, "config": load_fn() if load_fn else _read_json(MENUS_UI_CONFIG_FILE, {})})
+
+
+async def h_menus_ui_put(request: web.Request):
+    h = _helpers(_bot(request))
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if h.get("save_menus_ui_config"):
+        h["save_menus_ui_config"](body)
+    else:
+        _write_json(MENUS_UI_CONFIG_FILE, body)
+    cfg = h["load_menus_ui_config"]() if h.get("load_menus_ui_config") else body
+    return web.json_response({"ok": True, "config": cfg})
+
+
+async def h_banggia_config_get(request: web.Request):
+    load_fn = _helpers(_bot(request)).get("load_banggia_config")
+    return web.json_response({"ok": True, "config": load_fn() if load_fn else _read_json(BANGGIA_CONFIG_FILE, {})})
+
+
+async def h_banggia_config_put(request: web.Request):
+    h = _helpers(_bot(request))
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if h.get("save_banggia_config"):
+        h["save_banggia_config"](body)
+    else:
+        _write_json(BANGGIA_CONFIG_FILE, body)
+    cfg = h["load_banggia_config"]() if h.get("load_banggia_config") else body
+    return web.json_response({"ok": True, "config": cfg})
+
+
+async def h_banggia_send(request: web.Request):
+    bot = _bot(request)
+    try:
+        body = await request.json()
+        gid, cid = int(body["guild_id"]), int(body["channel_id"])
+    except Exception:
+        return _err("Chọn server và kênh")
+    guild = bot.get_guild(gid)
+    if not guild:
+        return _err("Bot không ở server này")
+    channel = await resolve_channel(guild, cid)
+    if not channel:
+        return _err("Không tìm thấy kênh")
+    try:
+        from bot import build_banggia_embed, StorePriceListView
+        msg = await channel.send(embed=build_banggia_embed(guild), view=StorePriceListView(guild=guild))
+        return web.json_response({"ok": True, "url": msg.jump_url})
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+
+
+async def h_panel_config_get(request: web.Request):
+    load_fn = _helpers(_bot(request)).get("load_panel_config")
+    return web.json_response({"ok": True, "config": load_fn() if load_fn else _read_json(PANEL_CONFIG_FILE, {})})
+
+
+async def h_panel_config_put(request: web.Request):
+    h = _helpers(_bot(request))
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if h.get("save_panel_config"):
+        h["save_panel_config"](body)
+    else:
+        _write_json(PANEL_CONFIG_FILE, body)
+    cfg = h["load_panel_config"]() if h.get("load_panel_config") else body
+    return web.json_response({"ok": True, "config": cfg})
+
+
+async def h_panel_send(request: web.Request):
+    bot = _bot(request)
+    try:
+        body = await request.json()
+        gid, cid = int(body["guild_id"]), int(body["channel_id"])
+    except Exception:
+        return _err("Chọn server và kênh")
+    guild = bot.get_guild(gid)
+    if not guild:
+        return _err("Bot không ở server này")
+    channel = await resolve_channel(guild, cid)
+    if not channel:
+        return _err("Không tìm thấy kênh")
+    try:
+        from cogs.product_panel import build_store_panel_embed, ProductPanelMainView
+        msg = await channel.send(embed=build_store_panel_embed(guild), view=ProductPanelMainView(guild=guild))
+        return web.json_response({"ok": True, "url": msg.jump_url})
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+
+
+async def h_word_guard_get(request: web.Request):
+    g = _guild(request)
+    from cogs.word_guard import get_word_guard_config
+    return web.json_response({"ok": True, "config": get_word_guard_config(g.id)})
+
+
+async def h_word_guard_put(request: web.Request):
+    g = _guild(request)
+    try:
+        body = await request.json()
+        from cogs.word_guard import save_word_guard_config, sync_guild_automod
+        saved = save_word_guard_config(g.id, body)
+        am_ok, am_msg = await sync_guild_automod(g, saved)
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+    return web.json_response({"ok": True, "config": saved, "automod_status": {"ok": am_ok, "message": am_msg}})
+
+
+async def h_giveaway_config_get(request: web.Request):
+    load_fn = _helpers(_bot(request)).get("load_giveaway_config")
+    return web.json_response({"ok": True, "config": load_fn() if load_fn else {}})
+
+
+async def h_giveaway_config_put(request: web.Request):
+    h = _helpers(_bot(request))
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if h.get("save_giveaway_config"):
+        h["save_giveaway_config"](body)
+    cfg = h["load_giveaway_config"]() if h.get("load_giveaway_config") else body
+    return web.json_response({"ok": True, "config": cfg})
+
+
+async def h_giveaway_start(request: web.Request):
+    bot = _bot(request)
+    h = _helpers(bot)
+    try:
+        body = await request.json()
+        gid, cid = int(body["guild_id"]), int(body["channel_id"])
+        prize = str(body["prize"]).strip()
+        winners_count = int(body.get("winners_count") or 1)
+        dur_str = str(body.get("duration") or "10m").strip()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    if not prize:
+        return _err("Nhập phần thưởng")
+    guild = bot.get_guild(gid)
+    if not guild:
+        return _err("Bot không ở server này")
+    channel = await resolve_channel(guild, cid)
+    if not channel:
+        return _err("Không tìm thấy kênh")
+    try:
+        dur_sec = h["parse_time_duration"](dur_str)
+    except Exception:
+        return _err("Thời gian không hợp lệ (10m, 1h, 1d)")
+    end_ts = int(time.time()) + dur_sec
+    owner_id = bot.user.id
+    embed = h["build_giveaway_embed"](guild, prize, winners_count, owner_id, end_ts, 0, False)
+    try:
+        msg = await channel.send(embed=embed, view=h["GiveawayView"](guild))
+    except Exception as e:
+        return _err(f"Lỗi: {e}")
+    with h["get_db"]() as conn:
+        conn.execute(
+            """
+            INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winners_count, end_time, is_ended, host_id, winner_ids)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, '')
+            """,
+            (msg.id, guild.id, channel.id, prize, winners_count, end_ts, owner_id),
+        )
+        conn.commit()
+    return web.json_response({"ok": True, "url": msg.jump_url})
+
+
+def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
+    """Gắn Dashboard quản trị vào web server chung cổng với SePay Webhook."""
+    sub = web.Application(middlewares=[dash_middleware], client_max_size=30 * 1024 * 1024)
+    sub["bot"] = bot
+    r = sub.router
+    r.add_get("", h_page)
+    r.add_get("/", h_page)
+    r.add_get("/login", h_login)
+    r.add_get("/api/me", h_me)
+    r.add_get("/api/config", h_config_get)
+    r.add_post("/api/config", h_config_post)
+    r.add_post("/api/lowkey/apply", h_lowkey_apply)
+
+    # SePay & Bank
+    r.add_get("/api/guild/{gid}/sepay", h_sepay_get)
+    r.add_post("/api/guild/{gid}/sepay", h_sepay_save)
+    r.add_post("/api/sepay/secret", h_sepay_secret)
+    r.add_post("/api/sepay/test", h_sepay_test)
+    r.add_post("/api/guild/{gid}/pending/{pid}/status", h_pending_status)
+
+    # Products CRUD
+    r.add_get("/api/products", h_products_get)
+    r.add_put("/api/products", h_products_put)
+
+    # Host & Backup
+    r.add_get("/api/backup/status", h_backup_status)
+    r.add_put("/api/backup/config", h_backup_config_put)
+    r.add_post("/api/backup/discord", h_backup_discord_now)
+    r.add_get("/api/backup/export", h_backup_export)
+    r.add_post("/api/backup/restore", h_backup_restore)
+
+    # Guild, Channels, Menus, Panels, Bills, Legit, Security
+    r.add_get("/api/guild/{gid}", h_guild)
+    r.add_post("/api/guild/{gid}/settings", h_set_settings)
+    r.add_post("/api/guild/{gid}/test-channel", h_test_channel)
+    r.add_put("/api/guild/{gid}/welcome", h_welcome_put)
+    r.add_post("/api/guild/{gid}/welcome/test", h_welcome_test)
+    r.add_get("/api/guild/{gid}/alts", h_guild_alts)
+    r.add_post("/api/guild/{gid}/alt-settings", h_guild_alt_settings)
+    r.add_get("/api/menus", h_menus)
+    r.add_put("/api/menus/{name}", h_menu_put)
+    r.add_delete("/api/menus/{name}", h_menu_delete)
+    r.add_post("/api/menus/{name}/send", h_menu_send)
+    r.add_get("/api/ticket-panel", h_ticket_panel_get)
+    r.add_put("/api/ticket-panel", h_ticket_panel_put)
+    r.add_post("/api/ticket-panel/send", h_ticket_panel_send)
+    r.add_get("/api/legit-config", h_legit_config_get)
+    r.add_put("/api/legit-config", h_legit_config_put)
+    r.add_post("/api/legit/send-test", h_legit_test_send)
+    r.add_get("/api/bill-config", h_bill_config_get)
+    r.add_put("/api/bill-config", h_bill_config_put)
+    r.add_get("/api/guild/{gid}/bills", h_guild_bills_recent)
+    r.add_post("/api/guild/{gid}/bills/update", h_guild_bill_update)
+    r.add_post("/api/guild/{gid}/bills/refresh", h_guild_bills_refresh)
+    r.add_get("/api/qr-config", h_qr_config_get)
+    r.add_put("/api/qr-config", h_qr_config_put)
+    r.add_get("/api/menus-ui-config", h_menus_ui_get)
+    r.add_put("/api/menus-ui-config", h_menus_ui_put)
+    r.add_get("/api/banggia-config", h_banggia_config_get)
+    r.add_put("/api/banggia-config", h_banggia_config_put)
+    r.add_post("/api/banggia/send", h_banggia_send)
+    r.add_get("/api/panel-config", h_panel_config_get)
+    r.add_put("/api/panel-config", h_panel_config_put)
+    r.add_post("/api/panel/send", h_panel_send)
+    r.add_get("/api/guild/{gid}/word-guard", h_word_guard_get)
+    r.add_put("/api/guild/{gid}/word-guard", h_word_guard_put)
+    r.add_get("/api/giveaway-config", h_giveaway_config_get)
+    r.add_put("/api/giveaway-config", h_giveaway_config_put)
+    r.add_post("/api/giveaway/start", h_giveaway_start)
+    r.add_get("/api/words", h_words_get)
+    r.add_put("/api/words", h_words_put)
+
+    app.add_subapp("/dash", sub)
+
+    async def _redirect(request: web.Request):
+        key = request.query.get("key", "")
+        return web.HTTPFound(f"/dash/?key={key}" if key else "/dash/")
+    app.router.add_get("/dash", _redirect)
+    app.router.add_get("/verify", h_verify_gate)
+
+
+# =============================================================================
+# VI. GỬI LINK DASHBOARD CHO OWNER (LOWKEY)
+# =============================================================================
+def is_hosted() -> bool:
+    return bool(
+        os.getenv("DASHBOARD_URL")
+        or os.getenv("DASHBOARD_FORCE")
+        or os.getenv("P_SERVER_UUID")
+        or os.getenv("RAILWAY_ENVIRONMENT")
+        or os.getenv("RENDER")
+        or os.getenv("SERVER_PORT")
+        or os.path.exists("/home/container")
+    )
+
+
+async def get_base_url(bot: commands.Bot) -> str:
+    cfg = _read_json(CONFIG_FILE, {})
+    url = (os.getenv("DASHBOARD_URL") or cfg.get("public_url") or "").strip().rstrip("/")
+    if url:
+        return url if url.startswith("http") else "https://" + url
+    for env_domain in ("RAILWAY_PUBLIC_DOMAIN", "RENDER_EXTERNAL_HOSTNAME", "FLY_APP_NAME"):
+        val = (os.getenv(env_domain) or "").strip()
+        if val:
+            if env_domain == "FLY_APP_NAME" and "." not in val:
+                return f"https://{val}.fly.dev"
+            return val if val.startswith("http") else "https://" + val
+    port = _helpers(bot).get("PORT", 8080)
+    ip = (os.getenv("SERVER_IP") or "").strip()
+    if ip in ("", "0.0.0.0", "127.0.0.1", "localhost"):
+        ip = ""
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get("https://api.ipify.org", timeout=aiohttp.ClientTimeout(total=6)) as resp:
+                    ip = (await resp.text()).strip()
+        except Exception:
+            ip = ""
+    return f"http://{ip or 'localhost'}:{port}"
+
+
+async def build_login_link(bot: commands.Bot) -> str:
+    return f"{await get_base_url(bot)}/dash/?key={get_secret()}"
+
+
+def _link_embed(link: str, base: str) -> discord.Embed:
+    return discord.Embed(
+        title="Console",
+        description=f"SePay: `{base}/webhook/sepay`\n`.dashboard new` để đổi key.",
+        color=0x1E1F22,
+    )
+
+
+async def announce_dashboard_link(bot: commands.Bot) -> None:
+    try:
+        base = await get_base_url(bot)
+        link = f"{base}/dash/?key={get_secret()}"
+        print(f"🛠️ [DASHBOARD] {base}/dash/")
+        if not is_hosted():
+            return
+        try:
+            user = bot.get_user(OWNER_ID) or await bot.fetch_user(OWNER_ID)
+            if user:
+                view = ui.View()
+                view.add_item(ui.Button(style=discord.ButtonStyle.link, label="Dashboard", url=link))
+                await user.send(embed=_link_embed(link, base), view=view)
+        except Exception as e_user:
+            print(f"⚠️ [DASHBOARD] Không DM được Owner: {e_user}")
+    except Exception as e:
+        print(f"⚠️ [DASHBOARD] Lỗi: {e}")
+
+
+# =============================================================================
+# VII. COG: .dashboard / .menus / .sendmenu
+# =============================================================================
+class DashboardCog(commands.Cog):
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+
+    async def cog_load(self):
+        for name, menu in load_menus().items():
+            try:
+                self.bot.add_view(build_runtime_menu_view(name, menu, None))
+            except Exception as e:
+                print(f"⚠️ [Dashboard] Lỗi nạp menu '{name}': {e}")
+
+    @commands.command(name="dashboard", aliases=["web", "dash"])
+    async def cmd_dashboard(self, ctx: commands.Context, action: str = "", *, extra: str = ""):
+        """.dashboard | .dashboard new | .dashboard url <link>"""
+        if ctx.author.id not in owner_ids(self.bot):
+            return await ctx.reply("Chỉ Owner mới dùng được.", delete_after=6)
+
+        sub = action.lower()
+        if sub in ("url", "seturl", "link", "setlink"):
+            new_url = extra.strip().rstrip("/")
+            if not new_url:
+                cfg = _read_json(CONFIG_FILE, {})
+                cur = cfg.get("public_url") or await get_base_url(self.bot)
+                return await ctx.reply(f"URL: `{cur}` · Đổi: `.dashboard url <link>`")
+            if not new_url.startswith(("http://", "https://")):
+                new_url = "https://" + new_url
+            cfg = _read_json(CONFIG_FILE, {})
+            cfg["public_url"] = new_url
+            _write_json(CONFIG_FILE, cfg)
+            base = await get_base_url(self.bot)
+            link = await build_login_link(self.bot)
+            view = ui.View()
+            view.add_item(ui.Button(style=discord.ButtonStyle.link, label="Dashboard", url=link))
+            try:
+                await ctx.author.send(embed=_link_embed(link, base), view=view)
+            except Exception:
+                pass
+            return await ctx.reply(f"Đã lưu URL: `{new_url}` (đã gửi DM).")
+
+        if sub in ("reseturl", "delurl", "xoalink"):
+            cfg = _read_json(CONFIG_FILE, {})
+            cfg.pop("public_url", None)
+            _write_json(CONFIG_FILE, cfg)
+            return await ctx.reply(f"Đã reset URL: `{await get_base_url(self.bot)}`")
+
+        if sub in ("new", "reset", "rotate", "doi"):
+            rotate_secret()
+
+        base = await get_base_url(self.bot)
+        link = await build_login_link(self.bot)
+        view = ui.View()
+        view.add_item(ui.Button(style=discord.ButtonStyle.link, label="Dashboard", url=link))
+        try:
+            await ctx.author.send(embed=_link_embed(link, base), view=view)
+        except discord.Forbidden:
+            return await ctx.reply("Không DM được. Bật nhận tin nhắn riêng rồi thử lại.")
+        try:
+            await ctx.message.delete()
+        except Exception:
+            pass
+        await ctx.send(f"Đã gửi link vào DM của {ctx.author.mention}.", delete_after=10)
+
+    @commands.command(name="menus", aliases=["menulist"])
+    async def cmd_menus(self, ctx: commands.Context):
+        menus = load_menus()
+        if not menus:
+            return await ctx.reply("Chưa có menu. Tạo tại `.dashboard`.")
+        lines = [f"· `{n}` ({len(m.get('options', []))} mục · {len(m.get('buttons', []))} nút)" for n, m in menus.items()]
+        await ctx.reply(embed=discord.Embed(title="Menus", description="\n".join(lines), color=0x1E1F22))
+
+    @commands.command(name="sendmenu", aliases=["guimenu"])
+    async def cmd_sendmenu(self, ctx: commands.Context, name: str = "", channel: Optional[discord.TextChannel] = None):
+        if ctx.author.id not in owner_ids(self.bot) and not ctx.author.guild_permissions.administrator:
+            return await ctx.reply("Chỉ Admin / Owner.", delete_after=6)
+        if not name:
+            return await ctx.reply("`.sendmenu <tên> [#kênh]`")
+        target = channel or ctx.channel
+        try:
+            msg = await send_menu(self.bot, name.lower(), ctx.guild.id, target.id, "new")
+        except Exception as e:
+            return await ctx.reply(f"Lỗi: `{e}`")
+        await ctx.reply(f"Đã gửi `{name}` → {target.mention} ({msg.jump_url})")
+
+
+async def setup(bot: commands.Bot):
+    await bot.add_cog(DashboardCog(bot))
+    print("📦 [EXTENSION] Đã tải Module: cogs.web_dashboard (Lowkey Console + SePay + Backup)")

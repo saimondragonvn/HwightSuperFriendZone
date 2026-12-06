@@ -1,0 +1,464 @@
+# -*- coding: utf-8 -*-
+"""
+=============================================================================
+MK EXTRAS - CÁC TÍNH NĂNG HAY PORT TỪ BOT MKBOT (NODE.JS) SANG PYTHON
+- Phản hồi tự động theo từ khóa  : .setword / .xword / .words
+- Ghi chú (note) có ảnh          : .setnote / .note / .notes / .xnote
+- Tiện ích                       : .avt / .info
+- Ticket                         : .addtic @user
+- Giao hàng qua DM               : .dl @user <sản phẩm> | <nội dung>
+- Chào mừng thành viên mới       : .setwlc / .testwlc (hoặc chỉnh trong Dashboard)
+Tất cả dữ liệu lưu ở data/mk_extras.json (không bị ghi đè khi deploy).
+=============================================================================
+"""
+import os
+import re
+import json
+import time
+from datetime import datetime, timezone, timedelta
+from typing import Any, Dict, Optional
+
+import discord
+from discord.ext import commands
+
+VN_TZ = timezone(timedelta(hours=7))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+STORE_FILE = os.path.join(DATA_DIR, "mk_extras.json")
+
+OWNER_ID = 944428607642664972
+CO_OWNER_ID = 1034425910327259136
+OWNER_IDS = {OWNER_ID, CO_OWNER_ID}
+
+COLOR_MAIN = 0x2B2D31
+COLOR_OK = 0x2ECC71
+COLOR_ERR = 0xE74C3C
+
+DEFAULT_WELCOME = {
+    "enabled": False,
+    "channel_id": "0",
+    "title": "Chào mừng thành viên mới!",
+    "message": "Chào mừng {user} đã đến với **{server}**! Bạn là thành viên thứ **{count}** 🎉",
+    "image": "",
+}
+
+
+# =============================================================================
+# I. LƯU TRỮ JSON
+# =============================================================================
+def load_store() -> Dict[str, Any]:
+    data: Dict[str, Any] = {}
+    try:
+        with open(STORE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        data = {}
+    except Exception as e:
+        print(f"⚠️ [MKExtras] Lỗi đọc mk_extras.json: {e}")
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("words", {})
+    data.setdefault("notes", {})
+    data.setdefault("welcome", {})
+    return data
+
+
+def save_store(data: Dict[str, Any]) -> None:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = STORE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STORE_FILE)
+
+
+def get_welcome(guild_id: int) -> Dict[str, Any]:
+    cfg = dict(DEFAULT_WELCOME)
+    cfg.update(load_store()["welcome"].get(str(guild_id), {}))
+    cfg["channel_id"] = str(cfg.get("channel_id") or "0")
+    return cfg
+
+
+def set_welcome(guild_id: int, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    store = load_store()
+    clean = dict(DEFAULT_WELCOME)
+    clean["enabled"] = bool(cfg.get("enabled"))
+    clean["channel_id"] = str(cfg.get("channel_id") or "0")
+    clean["title"] = str(cfg.get("title") or "")[:200]
+    clean["message"] = str(cfg.get("message") or "")[:2000]
+    clean["image"] = str(cfg.get("image") or "")[:500]
+    store["welcome"][str(guild_id)] = clean
+    save_store(store)
+    return clean
+
+
+def get_words() -> Dict[str, str]:
+    return dict(load_store()["words"])
+
+
+def set_words(words: Dict[str, str]) -> Dict[str, str]:
+    store = load_store()
+    clean: Dict[str, str] = {}
+    for trig, resp in words.items():
+        t = str(trig or "").strip().lower()[:100]
+        r = str(resp or "").strip()[:1900]
+        if t and r:
+            clean[t] = r
+    store["words"] = clean
+    save_store(store)
+    return clean
+
+
+# =============================================================================
+# II. HÀM TIỆN ÍCH
+# =============================================================================
+def resolve_shortcodes(guild: Optional[discord.Guild], text: str) -> str:
+    """Chuyển :ten_emoji: thành emoji custom của server."""
+    if not guild or not text or not guild.emojis:
+        return text or ""
+    emoji_map = {e.name.lower(): str(e) for e in guild.emojis}
+    return re.sub(
+        r"(?<!<a)(?<!<):([A-Za-z0-9_]{2,32}):(?!\d+>)",
+        lambda m: emoji_map.get(m.group(1).lower(), m.group(0)),
+        text,
+    )
+
+
+def is_staff(member: Any) -> bool:
+    if not member:
+        return False
+    if getattr(member, "id", None) in OWNER_IDS:
+        return True
+    perms = getattr(member, "guild_permissions", None)
+    return bool(perms and (perms.administrator or perms.manage_messages or perms.manage_guild))
+
+
+def valid_url(url: str) -> bool:
+    return bool(url) and url.startswith(("http://", "https://")) and len(url) < 2000
+
+
+def fmt_ts(dt: Optional[datetime]) -> str:
+    if not dt:
+        return "Không rõ"
+    return f"<t:{int(dt.timestamp())}:F> (<t:{int(dt.timestamp())}:R>)"
+
+
+def build_welcome_embed(member: discord.Member, cfg: Dict[str, Any]) -> discord.Embed:
+    guild = member.guild
+    count = guild.member_count or len(guild.members)
+
+    def fill(s: str) -> str:
+        return (
+            resolve_shortcodes(guild, s)
+            .replace("{user}", member.mention)
+            .replace("{name}", member.display_name)
+            .replace("{server}", guild.name)
+            .replace("{count}", str(count))
+        )
+
+    embed = discord.Embed(
+        title=fill(cfg.get("title") or "") or None,
+        description=fill(cfg.get("message") or "") or "Chào mừng bạn!",
+        color=COLOR_MAIN,
+        timestamp=datetime.now(VN_TZ),
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    if valid_url(cfg.get("image") or ""):
+        embed.set_image(url=cfg["image"])
+    return embed
+
+
+# =============================================================================
+# III. COG
+# =============================================================================
+class MKExtras(commands.Cog):
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+        self._word_cooldown: Dict[int, float] = {}
+
+    # ---------------- Phản hồi tự động theo từ khóa ----------------
+    @commands.Cog.listener("on_message")
+    async def auto_word_reply(self, message: discord.Message):
+        if message.author.bot or not message.guild or not message.content:
+            return
+        content = message.content.strip()
+        if content.startswith((".", ">")) or len(content) > 100:
+            return
+        words = load_store()["words"]
+        if not words:
+            return
+        key = re.sub(r"\s+", " ", content.lower()).strip(" !?.,~")
+        resp = words.get(content.lower()) or words.get(key)
+        if not resp:
+            return
+        now = time.time()
+        if now - self._word_cooldown.get(message.channel.id, 0) < 3:
+            return
+        self._word_cooldown[message.channel.id] = now
+        text = resolve_shortcodes(message.guild, resp).replace("{user}", message.author.mention)
+        try:
+            await message.channel.send(
+                text[:2000],
+                reference=message,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions(users=[message.author], roles=False, everyone=False),
+            )
+        except Exception as e:
+            print(f"⚠️ [MKExtras] Không gửi được phản hồi từ khóa: {e}")
+
+    @commands.command(name="setword", aliases=["addword"])
+    async def cmd_setword(self, ctx: commands.Context, *, content: str = ""):
+        """.setword <từ khóa> | <nội dung phản hồi>"""
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        if "|" not in content:
+            return await ctx.reply(
+                "❌ Cú pháp: `.setword <từ khóa> | <nội dung phản hồi>`\n"
+                "Ví dụ: `.setword kid | :heart: chào bạn nhé` (hỗ trợ `:emoji_server:`, `{user}`)"
+            )
+        trig, resp = content.split("|", 1)
+        trig, resp = trig.strip().lower(), resp.strip()
+        if not trig or not resp:
+            return await ctx.reply("❌ Từ khóa và nội dung phản hồi không được để trống.")
+        store = load_store()
+        store["words"][trig[:100]] = resp[:1900]
+        save_store(store)
+        await ctx.reply(f"✅ Đã lưu phản hồi tự động: khi ai nhắn `{trig}` bot sẽ trả lời.")
+
+    @commands.command(name="xword", aliases=["delword"])
+    async def cmd_xword(self, ctx: commands.Context, *, trigger: str = ""):
+        """.xword <từ khóa>"""
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        trig = trigger.strip().lower()
+        if not trig:
+            return await ctx.reply("❌ Cú pháp: `.xword <từ khóa>`")
+        store = load_store()
+        if trig in store["words"]:
+            del store["words"][trig]
+            save_store(store)
+            return await ctx.reply(f"✅ Đã xóa từ khóa `{trig}`.")
+        await ctx.reply(f"❌ Không thấy từ khóa `{trig}`.")
+
+    @commands.command(name="words")
+    async def cmd_words(self, ctx: commands.Context):
+        """Xem danh sách từ khóa phản hồi tự động."""
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        words = load_store()["words"]
+        if not words:
+            return await ctx.reply("📭 Chưa có từ khóa nào. Dùng `.setword <từ khóa> | <phản hồi>` hoặc Dashboard.")
+        lines = [f"• `{k}` → {v[:60]}{'…' if len(v) > 60 else ''}" for k, v in list(words.items())[:40]]
+        embed = discord.Embed(title="💬 Từ khóa phản hồi tự động", description="\n".join(lines), color=COLOR_MAIN)
+        embed.set_footer(text=f"Tổng {len(words)} từ khóa")
+        await ctx.reply(embed=embed)
+
+    # ---------------- Ghi chú (Note) ----------------
+    @commands.command(name="setnote")
+    async def cmd_setnote(self, ctx: commands.Context, *, content: str = ""):
+        """.setnote <tên> | <nội dung>  (đính kèm ảnh/GIF nếu muốn)"""
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        if "|" not in content:
+            return await ctx.reply("❌ Cú pháp: `.setnote <tên> | <nội dung>` (có thể đính kèm 1 ảnh/GIF)")
+        name, text = content.split("|", 1)
+        name, text = name.strip().lower()[:50], text.strip()
+        if not name or not text:
+            return await ctx.reply("❌ Tên và nội dung ghi chú không được để trống.")
+        image = ctx.message.attachments[0].url if ctx.message.attachments else ""
+        store = load_store()
+        store["notes"][name] = {"text": text[:4000], "image": image}
+        save_store(store)
+        await ctx.reply(f"✅ Đã lưu ghi chú `{name}`. Xem bằng `.note {name}`.")
+
+    @commands.command(name="note")
+    async def cmd_note(self, ctx: commands.Context, *, name: str = ""):
+        """.note <tên>"""
+        name = name.strip().lower()
+        notes = load_store()["notes"]
+        if not name:
+            return await ctx.reply("❌ Cú pháp: `.note <tên>` — xem danh sách bằng `.notes`")
+        note = notes.get(name)
+        if not note:
+            return await ctx.reply(f"❌ Không có ghi chú `{name}`. Xem danh sách bằng `.notes`.")
+        embed = discord.Embed(description=resolve_shortcodes(ctx.guild, note["text"]), color=COLOR_MAIN)
+        if valid_url(note.get("image", "")):
+            embed.set_image(url=note["image"])
+        await ctx.send(embed=embed)
+
+    @commands.command(name="notes")
+    async def cmd_notes(self, ctx: commands.Context):
+        notes = load_store()["notes"]
+        if not notes:
+            return await ctx.reply("📭 Chưa có ghi chú nào.")
+        await ctx.reply(embed=discord.Embed(
+            title="📝 Danh sách ghi chú",
+            description="\n".join(f"• `{n}`" for n in list(notes)[:50]),
+            color=COLOR_MAIN,
+        ))
+
+    @commands.command(name="xnote", aliases=["delnote"])
+    async def cmd_xnote(self, ctx: commands.Context, *, name: str = ""):
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        name = name.strip().lower()
+        store = load_store()
+        if name in store["notes"]:
+            del store["notes"][name]
+            save_store(store)
+            return await ctx.reply(f"✅ Đã xóa ghi chú `{name}`.")
+        await ctx.reply(f"❌ Không có ghi chú `{name}`.")
+
+    # ---------------- Avatar / Info ----------------
+    @commands.command(name="avt", aliases=["avatar"])
+    async def cmd_avt(self, ctx: commands.Context, member: Optional[discord.Member] = None):
+        """.avt [@user]"""
+        target = member or ctx.author
+        embed = discord.Embed(title=f"🖼️ Avatar của {target.display_name}", color=COLOR_MAIN)
+        embed.set_image(url=target.display_avatar.replace(size=1024).url)
+        embed.description = f"[Tải ảnh gốc]({target.display_avatar.replace(size=4096).url})"
+        await ctx.reply(embed=embed, mention_author=False)
+
+    @commands.command(name="info")
+    async def cmd_info(self, ctx: commands.Context, *, target: str = ""):
+        """.info [server | @user]"""
+        guild = ctx.guild
+        if not guild:
+            return
+        if target.strip().lower() in ("server", "sv", "guild", "máy chủ"):
+            owner = guild.get_member(guild.owner_id) if guild.owner_id else None
+            embed = discord.Embed(title=f"🏠 {guild.name}", color=COLOR_MAIN)
+            if guild.icon:
+                embed.set_thumbnail(url=guild.icon.url)
+            embed.add_field(name="ID", value=f"`{guild.id}`", inline=True)
+            embed.add_field(name="Chủ server", value=owner.mention if owner else f"<@{guild.owner_id}>", inline=True)
+            embed.add_field(name="Thành viên", value=f"`{guild.member_count}`", inline=True)
+            embed.add_field(name="Kênh", value=f"`{len(guild.text_channels)}` text • `{len(guild.voice_channels)}` voice", inline=True)
+            embed.add_field(name="Role", value=f"`{len(guild.roles)}`", inline=True)
+            embed.add_field(name="Boost", value=f"Level `{guild.premium_tier}` • `{guild.premium_subscription_count}` boost", inline=True)
+            embed.add_field(name="Ngày tạo", value=fmt_ts(guild.created_at), inline=False)
+            return await ctx.reply(embed=embed, mention_author=False)
+
+        member: Optional[discord.Member] = ctx.author
+        if target.strip():
+            try:
+                member = await commands.MemberConverter().convert(ctx, target.strip())
+            except commands.BadArgument:
+                return await ctx.reply("❌ Không tìm thấy thành viên đó. Dùng `.info server` hoặc `.info @user`.")
+        roles = [r.mention for r in reversed(member.roles) if not r.is_default()][:15]
+        embed = discord.Embed(title=f"👤 {member.display_name}", color=member.color if member.color.value else COLOR_MAIN)
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.add_field(name="Tên tài khoản", value=f"`{member}`", inline=True)
+        embed.add_field(name="ID", value=f"`{member.id}`", inline=True)
+        embed.add_field(name="Bot?", value="Có" if member.bot else "Không", inline=True)
+        embed.add_field(name="Tạo tài khoản", value=fmt_ts(member.created_at), inline=False)
+        embed.add_field(name="Vào server", value=fmt_ts(member.joined_at), inline=False)
+        embed.add_field(name=f"Role ({len(member.roles) - 1})", value=" ".join(roles) or "Không có", inline=False)
+        await ctx.reply(embed=embed, mention_author=False)
+
+    # ---------------- Ticket: thêm người vào kênh ----------------
+    @commands.command(name="addtic", aliases=["addticket"])
+    async def cmd_addtic(self, ctx: commands.Context, member: Optional[discord.Member] = None):
+        """.addtic @user — thêm người vào xem & chat trong kênh ticket hiện tại."""
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        if not member:
+            return await ctx.reply("❌ Cú pháp: `.addtic @user`")
+        if not isinstance(ctx.channel, discord.TextChannel):
+            return
+        try:
+            await ctx.channel.set_permissions(
+                member,
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                attach_files=True,
+                embed_links=True,
+                reason=f"{ctx.author} thêm vào ticket",
+            )
+        except discord.Forbidden:
+            return await ctx.reply("❌ Bot thiếu quyền `Quản lý kênh` để thêm người vào kênh này.")
+        await ctx.send(f"✅ Đã thêm {member.mention} vào kênh này.")
+
+    # ---------------- Giao hàng qua DM ----------------
+    @commands.command(name="dl", aliases=["giaohang"])
+    async def cmd_dl(self, ctx: commands.Context, member: Optional[discord.Member] = None, *, content: str = ""):
+        """.dl @user <sản phẩm> | <nội dung giao hàng>"""
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        if not member or "|" not in content:
+            return await ctx.reply("❌ Cú pháp: `.dl @user <sản phẩm> | <nội dung (tài khoản/key/link)>`")
+        product, body = content.split("|", 1)
+        product, body = product.strip(), body.strip()
+        if not product or not body:
+            return await ctx.reply("❌ Sản phẩm và nội dung không được để trống.")
+        embed = discord.Embed(
+            title="📦 Giao hàng thành công",
+            description=f"**Sản phẩm:** {product}\n\n{body[:3500]}",
+            color=COLOR_OK,
+            timestamp=datetime.now(VN_TZ),
+        )
+        embed.set_footer(text=f"{ctx.guild.name} • Giao bởi {ctx.author.display_name}")
+        try:
+            await member.send(embed=embed)
+        except discord.Forbidden:
+            return await ctx.reply(f"⚠️ {member.mention} đang khóa tin nhắn riêng nên không gửi DM được.")
+        try:
+            await ctx.message.delete()
+        except Exception:
+            pass
+        await ctx.send(f"✅ Đã giao **{product}** qua DM cho {member.mention}.", delete_after=15)
+
+    # ---------------- Chào mừng thành viên mới ----------------
+    @commands.Cog.listener("on_member_join")
+    async def welcome_new_member(self, member: discord.Member):
+        if member.bot:
+            return
+        cfg = get_welcome(member.guild.id)
+        if not cfg["enabled"] or cfg["channel_id"] in ("", "0"):
+            return
+        channel = member.guild.get_channel(int(cfg["channel_id"]))
+        if channel is None:
+            try:
+                channel = await member.guild.fetch_channel(int(cfg["channel_id"]))
+            except Exception:
+                return
+        try:
+            await channel.send(content=member.mention, embed=build_welcome_embed(member, cfg))
+        except Exception as e:
+            print(f"⚠️ [Welcome] Không gửi được tin chào mừng vào #{getattr(channel, 'name', '?')}: {e}")
+
+    @commands.command(name="setwlc")
+    async def cmd_setwlc(self, ctx: commands.Context, channel: Optional[discord.TextChannel] = None, *, message: str = ""):
+        """.setwlc [#kênh] [nội dung]  |  .setwlc off"""
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        cfg = get_welcome(ctx.guild.id)
+        if channel is None and message.strip().lower() == "off":
+            cfg["enabled"] = False
+            set_welcome(ctx.guild.id, cfg)
+            return await ctx.reply("✅ Đã tắt tin nhắn chào mừng.")
+        target = channel or ctx.channel
+        cfg["enabled"] = True
+        cfg["channel_id"] = str(target.id)
+        if message.strip():
+            cfg["message"] = message.strip()
+        set_welcome(ctx.guild.id, cfg)
+        await ctx.reply(
+            f"✅ Đã bật chào mừng tại {target.mention}.\n"
+            f"Biến dùng được: `{{user}}` `{{name}}` `{{server}}` `{{count}}` và `:emoji_server:`.\n"
+            f"Thử bằng `.testwlc` hoặc chỉnh đẹp hơn trong Dashboard."
+        )
+
+    @commands.command(name="testwlc")
+    async def cmd_testwlc(self, ctx: commands.Context):
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        cfg = get_welcome(ctx.guild.id)
+        await ctx.send(content=ctx.author.mention, embed=build_welcome_embed(ctx.author, cfg))
+
+
+async def setup(bot: commands.Bot):
+    await bot.add_cog(MKExtras(bot))
+    print("📦 [EXTENSION] Đã tải Module: cogs.mk_extras (Word / Note / Welcome / Avt / Info / DL)")
+

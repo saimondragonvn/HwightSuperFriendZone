@@ -1,0 +1,15 @@
+{
+  "button_label": "Gửi Legit",
+  "button_emoji": "",
+  "button_style": "secondary",
+  "embed_title_emoji": "",
+  "embed_title": "Legit",
+  "embed_color": "#1E1F22",
+  "star_emoji": "★",
+  "modal_title": "Đánh giá (Legit)",
+  "star_default": "5",
+  "placeholder_note": "Nhận xét ngắn...",
+  "review_title_emoji": "",
+  "review_title": "Legit",
+  "review_color": "#1E1F22"
+}

@@ -1,0 +1,88 @@
+{
+  "ticket_inside": {
+    "welcome_ping": "{user}",
+    "status_waiting_emoji": "",
+    "status_waiting_text": "Chờ nhận",
+    "status_claimed_emoji": "",
+    "status_claimed_text": "{staff}",
+    "claim_reply": "{staff} đã nhận.",
+    "welcome_hint": "",
+    "footer": "",
+    "color": "#1E1F22",
+    "buttons": {
+      "claim": {
+        "emoji": "",
+        "label": "Nhận"
+      },
+      "create_bill": {
+        "emoji": "",
+        "label": "Bill"
+      },
+      "done": {
+        "emoji": "",
+        "label": "Done"
+      },
+      "rename": {
+        "emoji": "",
+        "label": "Đổi tên"
+      },
+      "qr": {
+        "emoji": "",
+        "label": "QR"
+      },
+      "send_acc": {
+        "emoji": "",
+        "label": "Gửi Acc"
+      },
+      "security": {
+        "emoji": "",
+        "label": "Bảo mật"
+      },
+      "close_req": {
+        "emoji": "",
+        "label": "YC Đóng"
+      },
+      "close": {
+        "emoji": "",
+        "label": "Đóng"
+      }
+    }
+  },
+  "warranty": {
+    "emoji": "",
+    "title": "Bảo hành",
+    "color": "#1E1F22",
+    "description": "• Không đổi pass/mail acc dùng chung\n• Không share cookie/token\n• Lỗi nhắn ticket đổi 1-1"
+  },
+  "store_panel_buttons": {
+    "select_placeholder": "Chọn sản phẩm...",
+    "buy_ticket": {
+      "emoji": "",
+      "label": "Mua"
+    },
+    "ask_ticket": {
+      "emoji": "",
+      "label": "Hỏi / BH"
+    },
+    "qr": {
+      "emoji": "",
+      "label": "QR"
+    },
+    "warranty": {
+      "emoji": "",
+      "label": "Bảo hành"
+    },
+    "refresh": {
+      "emoji": "",
+      "label": "Làm mới"
+    },
+    "buy_now": {
+      "emoji": "",
+      "label": "Mua ngay"
+    },
+    "qr_now": {
+      "emoji": "",
+      "label": "VietQR"
+    }
+  }
+}

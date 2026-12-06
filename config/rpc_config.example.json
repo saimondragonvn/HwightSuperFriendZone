@@ -1,0 +1,79 @@
+{
+  "_huong_dan": "Dán User Token tài khoản cá nhân của bạn vào ô user_token bên dưới, chỉnh sửa tên, ảnh, nút bấm theo ý thích rồi lưu file và upload lên Host. Hỗ trợ tính năng online_forever (treo online 24/7 vĩnh viễn không bao giờ bị off).",
+  "enabled": true,
+  "online_forever": true,
+  "user_token": "THAY_USER_TOKEN_CỦA_BẠN_VÀO_ĐÂY",
+  "status": "online",
+  "activities": [
+    {
+      "_ghi_chu": "Thẻ 1: Icon PlayStation 5 (platform: ps5)",
+      "name": "PlayStation 5",
+      "platform": "ps5",
+      "type": 0,
+      "details": "",
+      "state": "",
+      "enable_timer": true,
+      "large_image": "",
+      "large_text": "",
+      "small_image": "",
+      "small_text": "",
+      "buttons": [
+        {
+          "label": "Xem",
+          "url": "https://discord.gg"
+        },
+        {
+          "label": "Xem",
+          "url": "https://discord.gg"
+        }
+      ]
+    },
+    {
+      "_ghi_chu": "Thẻ 2: Icon Meta Quest VR (platform: oculus)",
+      "name": "Meta Quest VR",
+      "platform": "oculus",
+      "type": 0,
+      "details": "",
+      "state": "",
+      "enable_timer": true,
+      "large_image": "",
+      "large_text": "",
+      "small_image": "",
+      "small_text": "",
+      "buttons": [
+        {
+          "label": "Xem",
+          "url": "https://discord.gg"
+        },
+        {
+          "label": "Xem",
+          "url": "https://discord.gg"
+        }
+      ]
+    },
+    {
+      "_ghi_chu": "Thẻ 3: Icon Trăng Khuyết Lunar Client (application_id: 443472046031110144)",
+      "name": "Lunar Client",
+      "platform": "desktop",
+      "application_id": "443472046031110144",
+      "type": 0,
+      "details": "",
+      "state": "",
+      "enable_timer": true,
+      "large_image": "",
+      "large_text": "",
+      "small_image": "",
+      "small_text": "",
+      "buttons": [
+        {
+          "label": "Xem",
+          "url": "https://discord.gg"
+        },
+        {
+          "label": "Xem",
+          "url": "https://discord.gg"
+        }
+      ]
+    }
+  ]
+}

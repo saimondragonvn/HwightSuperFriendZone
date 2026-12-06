@@ -1,10 +1,80 @@
 .venv/
+venv/
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
+
+# Environment & Secrets (NEVER commit)
 .env
+.env.local
+.env.*.local
+config/bot_config.json
+config/rpc_config.json
+config/gemini_keys.txt
+config/dashboard_config.json
+data/dashboard_state.json
+data/sepay_secret.json
+boost_tokens_data/*.txt
+proxies.txt
+used_boost_tokens.txt
+
+# Runtime Data & Backups
 bot_data.db
 bot_data.db-journal
+bot_data.db-wal
+bot_data.db-shm
+backups/
 transcript-*.html
 store_banner.png
+
+# Build / Deploy Archives
+*.zip
+
+# [Stack: Python]
+*.py[cod]
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# >>> GITHUB-VAULT-GUARD ZERO-LEAK BLOCK (DO NOT REMOVE) >>>
+# [1] Environment Variables & Secret Configs
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!.env.template
+secrets.*
+config.local.*
+credentials*.json
+service-account*.json
+firebase-adminsdk*.json
+
+# [2] Cookies, Browser Profiles & Auth Sessions
+*cookie*
+cookies.json
+cookies.txt
+auth_state.json
+storage_state.json
+session*.json
+*.session
+user_data/
+chrome_profile/
+
+# [3] Private Accounts, Keys, Certificates & Logs
+accounts.txt
+tokens.txt
+passwords.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.log
+
+# [4] Vault Guard Internal State
+.vault-guard-state.json
+# <<< GITHUB-VAULT-GUARD ZERO-LEAK BLOCK <<<

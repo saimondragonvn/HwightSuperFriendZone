@@ -1,0 +1,15 @@
+{
+  "prefix": "·",
+  "bill_label": "#",
+  "of_label": "·",
+  "product_label": "",
+  "qty_label": "×",
+  "pending_emoji": "○",
+  "pending_text": "Đang làm",
+  "done_emoji": "●",
+  "done_text": "Done",
+  "product_wrap": "code",
+  "emoji_position": "before",
+  "default_product_emoji": "",
+  "product_emojis": []
+}

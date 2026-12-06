@@ -92,23 +92,50 @@ Hoặc chạy lệnh trong terminal:
 
 ---
 
-## 📋 Danh Sách Lệnh (Prefix: `>`)
+## 📋 Danh Sách Lệnh (Tiền tố mặc định: `.`)
 
-### 🛒 1. Store, Bảng Giá & VietQR
+### 🛒 1. Bảng Bán Sản Phẩm Tự Động & Store (Chống Discord Quét Cấm Chat)
 | Lệnh | Mô tả |
 | :--- | :--- |
-| `>banggia` | Xem bảng giá dịch vụ số & nút tạo Ticket, VietQR |
-| `>qr <tiền> [nội dung]` | Tạo mã VietQR theo số tiền (VD: `>qr 50k Nitro`) |
-| `>setupqr <bank> <stk> <tên>` | Cài đặt thông tin tài khoản ngân hàng của Store |
-| `>paste` hoặc `>taoban` | Mở Modal dán Cookie/Token bảo mật |
-| `>done @khách <tiền> [mặt hàng]` | Chốt đơn hàng & cộng doanh thu cho nhân viên |
-| `>doanhthu` | Xem báo cáo doanh thu Ngày/Tháng & BXH nhân viên |
+| `>storepanel [danh_mục]` (hoặc `>taobang`) | **Đăng Bảng Bán Hàng Tự Động** (Tạo bảng toàn bộ hoặc tạo bảng riêng cho từng chuyên mục như `>storepanel nitro`, `>storepanel ai`) |
+| `>sanpham list` (hoặc `>sp list`) | Xem danh sách toàn bộ sản phẩm hiện có & mã ID |
+| `>sanpham add` | Mở Modal pop-up trên Discord để thêm sản phẩm mới (Tên, Giá, Mô tả, Link ảnh) |
+| `>sanpham del <id>` | Xóa sản phẩm theo ID khỏi danh mục |
+| `>sanpham setimg <id> <link>` | Cập nhật link ảnh/GIF trực tiếp (Direct Link Postimg/Imgur) cho sản phẩm |
+| `>sanpham setprice <id> <giá>` | Cập nhật giá bán sản phẩm (VD: `>sanpham setprice nitro_basic 40k`) |
+| `>sanpham setstock <id> <kho>` | Đổi trạng thái kho sản phẩm (VD: `>sanpham setstock nitro_basic Còn 5 cái`) |
+| `>sanpham setbanner <link>` | Đổi banner chính cho bảng bán hàng (Dùng Direct Link Postimg/Imgur) |
+| `>sanpham settitle <tiêu đề>` | Đổi tiêu đề lớn của bảng bán hàng |
+| `>sanpham setdesc <mô tả>` | Đổi nội dung lời chào / mô tả của bảng bán hàng |
+| `>sanpham reset` | Khôi phục lại catalog 10 sản phẩm mẫu ban đầu |
+| `.banggia` | Xem bảng giá dịch vụ số & nút tạo Ticket, VietQR |
+| `.qr <tiền> [nội dung]` | Tạo mã VietQR theo số tiền (Tự động hủy sau 10 phút nếu chưa bank) |
+| `.cancelqr` | Hủy thủ công mã QR thanh toán đang chờ trong kênh |
+| `.setupqr <bank> <stk> <tên>` | Cài đặt thông tin tài khoản ngân hàng của Store |
+| `.paste` hoặc `.taoban` | Mở Modal dán Cookie/Token bảo mật |
+| `.done @khách <tiền> [mặt hàng]` | Chốt đơn hàng & cộng doanh thu cho nhân viên |
+| `.doanhthu` | Xem báo cáo doanh thu Ngày/Tháng & BXH nhân viên |
 
-### 🪽 2. Ticket v2 & Đánh Giá Uy Tín (Chống Trôi)
+### 💖 2. Hệ Thống Quỹ Server & Auto Donate (Bảng Vàng Live & Ting Ting Tự Động)
+| Lệnh | Mô tả |
+| :--- | :--- |
+| `>bangquy [#kênh]` (hoặc `>fundboard`) | **Triển khai Bảng Quỹ Live**: Tự động cập nhật số dư, tiến độ mục tiêu, Top Donate & các nút bấm tương tác |
+| `>setquychannel #kênh` (hoặc `>kenhquy`) | **Cài đặt kênh thông báo Ting Ting**: Khi có người chuyển khoản ủng hộ, bot tự động bắn thông báo kèm avatar, số tiền, lời nhắn |
+| `>quy [số_tiền] [lời_nhắn]` (hoặc `>donate`) | Tạo mã VietQR cá nhân hóa để ủng hộ Quỹ (VD: `>quy 50k Chúc server phát triển`) |
+| `>quy setup` | Xem toàn bộ trạng thái cấu hình hiện tại của Quỹ Server (STK, mục tiêu, kênh thông báo, kênh đặt bảng) |
+| `>quy setup bank <nh> <stk> <tên>` | Cài đặt STK ngân hàng nhận tiền Quỹ riêng biệt |
+| `>quy setup goal <tiền> [tiêu đề]` | Đặt mục tiêu gây quỹ kèm thanh tiến độ (VD: `>quy setup goal 5m Duy trì VPS Bot`) |
+| `>quy add <tiền> @user [lời nhắn]` | Ghi nhận cộng tiền thủ công vào Quỹ (khi nhận tiền mặt, Momo riêng) |
+| `>quy deduct <tiền> <lý do>` | Ghi nhận chi tiêu từ Quỹ (Minh bạch tài chính) |
+| `>quy history` (hoặc `>quy saoke`) | Xem lịch sử 10 khoản donate và các khoản chi tiêu gần nhất |
+
+### 🪽 3. Ticket v2 & Đánh Giá Uy Tín (Chống Trôi)
 | Lệnh | Mô tả |
 | :--- | :--- |
 | `>rename <tên mới>` (hoặc `>doiten`) | Đổi tên kênh Ticket v2 (hỗ trợ Emoji `✅`, `⏳`, `💎` như `✅-cape-hero`) |
 | `>createticket` | Mở bảng tạo Ticket mua hàng / thuê acc |
+| `>formacc` (hoặc `>guiacc`) | Mở bảng Form gửi thông tin tài khoản an toàn (TK, MK, 2FA, Token, Cookie) |
+| `>paste` (hoặc `>taoban`) | Mở Modal dán token, cookie, link mật vào tin nhắn bảo mật |
 | `>setuplegit [#kênh]` | Mở bảng đánh giá uy tín **Chống Trôi 100%** (Tự động ghim xuống tin nhắn cuối) |
 | `>checkscam <stk/id>` | Tra cứu STK ngân hàng hoặc Discord ID lừa đảo |
 | `>addscam <stk/id> <lý do>` | Thêm đối tượng vào danh sách đen Scammer |
@@ -201,3 +228,55 @@ Hoặc chạy lệnh trong terminal:
 | `>bannergen <nội dung>` | Tạo ảnh banner thông báo sắc nét bằng Pillow |
 | `>faq add / list / del` | Thiết lập câu hỏi - trả lời tự động |
 | `>ask <câu hỏi>` | Trợ lý thông minh hỏi đáp Gemini AI |
+
+---
+
+### 🛡️ 7. Phân Quyền Lệnh Cực Kỳ Dễ Dùng & Cấu Hình Role (.phanquyen)
+Hệ thống phân cấp lệnh từ **Level 0 (Member)** đến **Level 5 (Bot Developer)**. Tiền tố lệnh mặc định là **`.`** (hỗ trợ cả `>`).
+
+| Lệnh | Mức độ | Mô tả |
+| :--- | :--- | :--- |
+| `.phanquyen` | Admin | Bảng tổng quan phân quyền máy chủ & hướng dẫn nhanh trực quan nhất |
+| `.setadmin @Role` | Admin | Gán role Quản trị viên (Admin Level 3) cho Bot cực dễ (`.setadmin clear` để hủy) |
+| `.setstaff @Role` | Admin | Gán role Nhân viên (Staff Level 2) cho Bot (`.setstaff clear` để hủy) |
+| `.setvip @Role` | Admin | Gán role Khách VIP (Level 1) cho Bot (`.setvip clear` để hủy) |
+| `.unsetadmin` / `.unsetstaff` / `.unsetvip` | Admin | Hủy gán các vai trò đã chọn |
+| `.resetallperms` | Admin | Khôi phục toàn bộ phân quyền của server về mặc định sạch sẽ ban đầu |
+| `.setcmdperm <lệnh> <mức/@role>` | Admin | Cài đặt quyền riêng cho 1 lệnh cụ thể (Hỗ trợ cả chữ: `all`, `staff`, `admin`) |
+| `.cmdperm <tên_lệnh>` | Member | Xem chi tiết quyền hạn, role/user được phép dùng của 1 lệnh cụ thể |
+| `.cmdperms` / `.listperms` | Admin | Bảng tổng hợp tất cả các lệnh đã được cấu hình phân quyền riêng |
+| `.resetcmdperm <tên_lệnh>` | Admin | Khôi phục phân quyền của 1 lệnh về mặc định của bot |
+| `.disablecmd <tên_lệnh>` | Admin | Tạm tắt/khóa một lệnh trong server không cho ai dùng |
+| `.enablecmd <tên_lệnh>` | Admin | Mở khóa lại lệnh đã tắt |
+
+---
+
+### 🎮 8. Trò Chơi Giải Trí & Mini-Game Server (Kênh Nối Từ Tự Động)
+| Lệnh | Mô tả |
+| :--- | :--- |
+| `.setup_noitu [#kênh]` | **Thiết lập kênh Nối Từ tự động**: Thành viên chỉ cần nhắn từ bình thường, không cần gõ lệnh `.noitu`! |
+| `.unsetnoitu` | Hủy chế độ kênh nối từ tự động |
+| `.noitu [start/top/reset/stop]` | Quản lý game nối từ tiếng Việt (tích hợp từ điển ~60.000 từ có nghĩa, hỗ trợ cả chơi solo và thi đấu nhiều người), xem BXH và kết thúc ván thưởng Xu |
+| `.masoi [start/join/sang/vote/xuly/stop]` | Trò chơi Ma Sói Discord (Lobby nút bấm, Dân, Sói, Tiên Tri, Bảo Vệ, Vote treo cổ) |
+| `.ghepdoi [@crush / @user1 @user2]` | Bói tình yêu & ghép đôi thần sầu, tính % hòa hợp & thả thính |
+
+---
+
+### 🛡️ 9. Bảo Mật Server, Anti-Nuke & Chống Scam MrBeast / Fake Nitro
+| Tính năng | Cơ chế hoạt động |
+| :--- | :--- |
+| `>antinuke status` | Xem trạng thái giám sát xóa kênh, xóa role, mass ban |
+| `>antinuke whitelist @user` | Thêm/xóa thành viên tin cậy vào danh sách miễn trừ Anti-Nuke |
+| **Tự động bắt Mass Nuke** | Kẻ phá hoại xóa quá 3 kênh/role/ban member trong 10s sẽ bị **Strip toàn bộ role + Auto-ban** ngay lập tức |
+| **Anti MrBeast & Fake Nitro Scam** | Tự động phát hiện bot scam/phishing link, xóa tin nhắn và Timeout 30 phút |
+| **Mã hóa Token/Cookie Form** | Dữ liệu `>formacc` và `>paste` được mã hóa Base64 xáo trộn, tránh bị Discord quét plain text |
+
+
+
+---
+
+### 🌟 10. Mở Khóa 2 Huy Hiệu Discord Thần Thoại (Admin VIP Spoofer)
+| Lệnh | Quyền hạn | Mô tả |
+| :--- | :--- | :--- |
+| `>spoofer` hoặc `>badge` | **Admin / Bot Owner** | Bảng điều khiển mở khóa 2 huy hiệu Discord: **Kiếm Vàng (~30.000h)** và **Tay Cầm (~9.800+ Game)**. Giao diện mở qua **Modal riêng tư**, chỉ cần dán duy nhất Token, có **thanh tiến trình động** trực quan! |
+| `>setbadgechannel [#kênh]` | **Admin / Bot Owner** | Thiết lập kênh nhận bảng báo cáo tiến trình chi tiết sau khi mở khóa 100% thành công. |

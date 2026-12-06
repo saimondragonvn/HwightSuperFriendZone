@@ -1,0 +1,16 @@
+services:
+  bot:
+    build: .
+    container_name: hwight-store-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PORT=8080
+      - DB_PATH=/data/bot_data.db
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - ./volume_data:/data
+      - ./config:/app/config
+      - ./data:/app/data

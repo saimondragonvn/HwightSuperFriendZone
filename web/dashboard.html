@@ -1,0 +1,1286 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#09090b;--panel:#111114;--panel2:#18181b;--line:#27272a;--line2:#3f3f46;
+  --txt:#fafafa;--sub:#a1a1aa;--mute:#71717a;
+  --accent:#fafafa;--accent-fg:#09090b;
+  --ok:#22c55e;--warn:#eab308;--bad:#ef4444;
+  --mono:"Fira Code",ui-monospace,SFMono-Regular,Menlo,monospace;
+  --sans:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:13.5px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+#app{display:flex;min-height:100vh}
+aside{width:220px;background:var(--panel);border-right:1px solid var(--line);padding:14px 10px;position:sticky;top:0;height:100vh;flex-shrink:0;display:flex;flex-direction:column;gap:2px}
+aside .brand{display:flex;gap:10px;align-items:center;padding:6px 10px 16px;border-bottom:1px solid var(--line);margin-bottom:10px}
+aside .brand img{width:28px;height:28px;border-radius:8px;background:var(--panel2);object-fit:cover}
+aside .brand .meta{min-width:0}
+aside .brand b{display:block;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+aside .brand small{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--mute)}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block}
+.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+aside button{display:flex;width:100%;gap:10px;align-items:center;background:none;border:0;color:var(--sub);padding:8px 10px;border-radius:8px;cursor:pointer;font:500 13px var(--sans);text-align:left;transition:background .15s,color .15s}
+aside button svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;opacity:.8}
+aside button:hover{background:var(--panel2);color:var(--txt)}
+aside button.active{background:var(--panel2);color:var(--txt);box-shadow:inset 0 0 0 1px var(--line2)}
+aside button.active svg{opacity:1}
+aside .foot{margin-top:auto;padding-top:10px;border-top:1px solid var(--line);font-size:11px;color:var(--mute);padding-left:10px}
+main{flex:1;min-width:0;display:flex;flex-direction:column}
+#top{display:flex;gap:12px;align-items:center;padding:12px 22px;border-bottom:1px solid var(--line);background:rgba(9,9,11,.85);backdrop-filter:blur(8px);position:sticky;top:0;z-index:10}
+#top h1{margin:0;font-size:15px;font-weight:600;letter-spacing:-.01em}
+#top .sp{flex:1}
+#view{padding:20px 22px;max-width:1380px;width:100%}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+.card h2{margin:0 0 12px;font-size:13.5px;font-weight:600;color:var(--txt);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.split{grid-template-columns:minmax(0,1.25fr) minmax(300px,.9fr)}
+.split3{grid-template-columns:220px minmax(0,1fr) minmax(290px,380px)}
+@media(max-width:1180px){.split,.split3{grid-template-columns:1fr}}
+@media(max-width:820px){
+  aside{width:56px;padding:12px 6px}
+  aside .brand .meta,aside button span,aside .foot{display:none}
+  aside .brand{justify-content:center;padding:4px 0 12px}
+  aside button{justify-content:center;padding:9px}
+  .g2,.g3{grid-template-columns:1fr}
+  #view{padding:14px}
+  #top{padding:10px 14px}
+}
+label{display:block;color:var(--mute);font-size:11.5px;font-weight:500;margin:10px 0 4px}
+label:first-child{margin-top:0}
+input,textarea,select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:7px;padding:8px 10px;font:13px var(--sans);transition:border-color .15s}
+input:focus,textarea:focus,select:focus{outline:none;border-color:var(--line2)}
+textarea{resize:vertical;min-height:66px}
+input[type=color]{padding:2px;height:34px;width:54px;cursor:pointer}
+input[type=checkbox]{width:15px;height:15px;accent-color:#fafafa;cursor:pointer}
+.mono{font-family:var(--mono);font-size:12.5px}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1;min-width:0}.row>.fit{flex:none}
+.btn{background:var(--accent);color:var(--accent-fg);border:1px solid transparent;border-radius:7px;padding:7px 14px;font:600 12.5px var(--sans);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:opacity .15s,background .15s;white-space:nowrap}
+.btn:hover{opacity:.88}.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn.ghost{background:var(--panel2);color:var(--txt);border-color:var(--line)}
+.btn.ghost:hover{border-color:var(--line2);opacity:1}
+.btn.ok{background:#14532d;color:#dcfce7;border-color:#166534}
+.btn.bad{background:#450a0a;color:#fecaca;border-color:#7f1d1d}
+.btn.sm{padding:5px 9px;font-size:12px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--line);padding-bottom:10px}
+.tabs button{background:transparent;border:1px solid transparent;color:var(--sub);padding:6px 12px;border-radius:7px;font:500 12.5px var(--sans);cursor:pointer;transition:all .15s}
+.tabs button:hover{color:var(--txt);background:var(--panel2)}
+.tabs button.active{background:var(--panel2);color:var(--txt);border-color:var(--line2)}
+.stat{font-size:22px;font-weight:600;letter-spacing:-.02em;font-family:var(--mono)}
+.stat small{display:block;font:500 11.5px var(--sans);color:var(--mute);margin-top:2px;letter-spacing:0}
+.hint{color:var(--mute);font-size:12px}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font:500 11px var(--mono);background:var(--panel2);border:1px solid var(--line);color:var(--sub)}
+.pill.ok{color:#4ade80;border-color:#166534;background:#052e16}
+.pill.warn{color:#facc15;border-color:#854d0e;background:#422006}
+.pill.bad{color:#f87171;border-color:#991b1b;background:#450a0a}
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;color:var(--mute);font-weight:500;font-size:11.5px;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+.chk{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--txt);margin:6px 0}
+.list .it{display:flex;gap:8px;align-items:center;padding:8px 10px;border-radius:7px;cursor:pointer;color:var(--sub);font-size:13px}
+.list .it:hover{background:var(--panel2);color:var(--txt)}
+.list .it.active{background:var(--panel2);color:var(--txt);box-shadow:inset 0 0 0 1px var(--line2)}
+.list .it small{margin-left:auto;color:var(--mute);font-family:var(--mono);font-size:11px}
+.opt{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:10px}
+.opt .head{display:flex;gap:6px;align-items:center;margin-bottom:8px}
+.emojibtn{width:38px;height:34px;flex:none;background:var(--panel2);border:1px solid var(--line);border-radius:7px;cursor:pointer;display:grid;place-items:center;font-size:16px;color:var(--sub)}
+.emojibtn:hover{border-color:var(--line2)}
+.cemoji{width:18px;height:18px;vertical-align:-4px}
+.pv{background:#1e1f22;border-radius:6px;border-left:3px solid #2b2d31;padding:12px 14px;margin-bottom:8px;font-size:13px}
+.pv .t{font-weight:600;margin-bottom:4px;color:#fff}.pv .d{white-space:pre-wrap;word-break:break-word;color:#dbdee1}
+.pv img.big{max-width:100%;border-radius:6px;margin-top:8px}.pv .f{color:#949ba4;font-size:11.5px;margin-top:8px}
+.pv-v2{background:#1e1f22;border:1px solid #313338;border-radius:10px;padding:14px}
+.pv-sep{height:1px;background:#313338;margin:10px 0}
+.pv-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.d-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:4px;font-size:12.5px;font-weight:500;color:#fff;background:#4e5058}
+.d-btn.primary{background:#5865f2}.d-btn.success{background:#248046}.d-btn.danger{background:#da373c}
+.qr-img{width:180px;height:180px;border-radius:8px;background:#fff;padding:6px;object-fit:contain;border:1px solid var(--line)}
+#toast{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:6px;z-index:60}
+#toast div{background:var(--panel2);border:1px solid var(--line2);border-left:3px solid var(--ok);padding:9px 14px;border-radius:8px;font-size:12.5px;min-width:200px}
+#toast div.err{border-left-color:var(--bad)}
+.modalbg{position:fixed;inset:0;background:rgba(0,0,0,.72);display:grid;place-items:center;z-index:50;padding:16px}
+.modal{background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:16px;width:min(560px,100%);max-height:84vh;overflow:auto}
+.egrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:6px;margin-top:10px}
+.egrid button{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:6px 4px;cursor:pointer;color:var(--sub);font-size:10px;display:flex;flex-direction:column;align-items:center;gap:3px;overflow:hidden}
+.egrid button:hover{border-color:var(--line2);color:var(--txt)}
+.egrid img{width:26px;height:26px}
+.egrid span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <div class="brand">
+      <img id="botav" alt="">
+      <div class="meta">
+        <b id="botname">Bot</b>
+        <small><span class="dot"></span><span id="botping">online</span></small>
+      </div>
+    </div>
+    <button data-p="overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span>Tổng quan</span></button>
+    <button data-p="sepay"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>SePay & Bank</span></button>
+    <button data-p="products"><svg viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg><span>Sản phẩm</span></button>
+    <button data-p="menus"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>Menu & Bảng</span></button>
+    <button data-p="bills"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg><span>Bill & Legit</span></button>
+    <button data-p="channels"><svg viewBox="0 0 24 24"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg><span>Kênh & Tự động</span></button>
+    <button data-p="security"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Bảo mật</span></button>
+    <button data-p="backup"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg><span>Host & Backup</span></button>
+    <div class="foot">Lowkey Console</div>
+  </aside>
+  <main>
+    <div id="top">
+      <h1 id="pagetitle">Tổng quan</h1>
+      <div class="sp"></div>
+      <select id="guildsel" style="width:220px"></select>
+    </div>
+    <section id="view"></section>
+  </main>
+</div>
+<div id="toast"></div>
+<div id="modalroot"></div>
+<script>
+"use strict";
+const $ = (s, r=document) => r.querySelector(s);
+const S = { me:null, gid:null, guild:null, menus:{}, cur:null, curName:null, page:'overview', key:'' };
+
+try {
+  const p = new URLSearchParams(window.location.search);
+  const k = p.get('key');
+  if (k) { localStorage.setItem('mkdash_key', k); S.key = k; }
+  else { S.key = localStorage.getItem('mkdash_key') || ''; }
+} catch(e) {}
+
+function el(tag, attrs, ...kids){
+  const e = document.createElement(tag);
+  for (const [k,v] of Object.entries(attrs||{})){
+    if (k==='class') e.className=v;
+    else if (k==='html') e.innerHTML=v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v===false||v==null) {}
+    else e.setAttribute(k, v===true?'':v);
+  }
+  for (const c of kids.flat()){ if (c==null||c===false) continue; e.append(c.nodeType?c:document.createTextNode(String(c))); }
+  return e;
+}
+
+function toast(msg, err){
+  const d = el('div',{class:err?'err':''}, msg);
+  $('#toast').append(d);
+  setTimeout(()=>d.remove(), 3500);
+}
+
+function copyText(txt, label='Đã copy'){
+  if (!txt) return;
+  navigator.clipboard?.writeText(txt).then(()=>toast(label)).catch(()=>toast('Copy thủ công', true));
+}
+
+function fmtVnd(n){ return (Number(n)||0).toLocaleString('vi-VN') + 'đ'; }
+function fmtUp(s){ const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60); return (d?d+'d ':'')+h+'h '+m+'m'; }
+
+function authUrl(path){
+  let url = '/dash/api' + path;
+  if (S.key && !url.includes('key=')) url += (url.includes('?')?'&':'?') + 'key=' + encodeURIComponent(S.key);
+  return url;
+}
+
+async function api(path, method='GET', body){
+  const headers = {'Content-Type':'application/json','X-Dash':'1'};
+  if (S.key) headers['X-Dash-Key'] = S.key;
+  let r;
+  try {
+    r = await fetch(authUrl(path), {method, headers, body:body?JSON.stringify(body):undefined, credentials:'same-origin'});
+  } catch(e) { toast('Mất kết nối server', true); throw e; }
+  let j={}; try{ j=await r.json(); }catch(e){}
+  if (r.status===401){ window.location.href='/dash/login'; throw new Error('401'); }
+  if (!r.ok || j.ok===false){ const m=j.error||('HTTP '+r.status); toast(m,true); throw new Error(m); }
+  return j;
+}
+
+const EMOJI_RE = /<(a?):(\w{2,32}):(\d{15,25})>/;
+function emojiEl(code, cls){
+  const m = EMOJI_RE.exec(code||'');
+  if (m) return el('img',{class:cls||'cemoji',src:`https://cdn.discordapp.com/emojis/${m[3]}.${m[1]?'gif':'png'}?size=48`,alt:m[2]});
+  return document.createTextNode(code||'');
+}
+function richText(parent, text){
+  const map = {};
+  (S.guild?.extra_emojis||[]).forEach(e=>{ if (!map[e.name.toLowerCase()]) map[e.name.toLowerCase()]=e.code; });
+  (S.guild?.emojis||[]).forEach(e=>map[e.name.toLowerCase()]=e.code);
+  String(text||'').split(/(<a?:\w{2,32}:\d{15,25}>|:\w{2,32}:)/g).forEach(part=>{
+    if (!part) return;
+    if (EMOJI_RE.test(part)) parent.append(emojiEl(part));
+    else if (/^:\w{2,32}:$/.test(part) && map[part.slice(1,-1).toLowerCase()]) parent.append(emojiEl(map[part.slice(1,-1).toLowerCase()]));
+    else parent.append(document.createTextNode(part));
+  });
+}
+
+function chanSelect(value, opts={}){
+  const s = el('select',{});
+  s.append(el('option',{value:'0'}, opts.none || '— Không chọn —'));
+  const groups={};
+  ((S.guild && S.guild.channels) || []).forEach(c=>{ (groups[c.category||'Khác']=groups[c.category||'Khác']||[]).push(c); });
+  for (const [cat,list] of Object.entries(groups)){
+    const g=el('optgroup',{label:cat});
+    list.forEach(c=>g.append(el('option',{value:c.id},'# '+c.name)));
+    s.append(g);
+  }
+  s.value = String(value||'0');
+  if (s.value !== String(value||'0')) s.value='0';
+  return s;
+}
+
+function roleSelect(value, opts={}){
+  const s = el('select',{});
+  s.append(el('option',{value:'0'}, opts.none || '— Không chọn —'));
+  ((S.guild && S.guild.roles) || []).forEach(r=>s.append(el('option',{value:r.id},'@ '+r.name)));
+  s.value = String(value||'0');
+  if (s.value !== String(value||'0')) s.value='0';
+  return s;
+}
+
+function openEmojiPicker(onPick){
+  const root=$('#modalroot'); const close=()=>root.replaceChildren();
+  const grid=el('div',{class:'egrid'}); const search=el('input',{type:'text',placeholder:'Tìm emoji...'});
+  const all=[...(S.guild?.emojis||[]), ...(S.guild?.extra_emojis||[])];
+  function draw(){
+    const q=search.value.toLowerCase(); grid.replaceChildren();
+    all.filter(e=>e.name.toLowerCase().includes(q)).slice(0,120).forEach(e=>
+      grid.append(el('button',{type:'button',onclick:()=>{onPick(e.code);close();}},el('img',{src:e.url+'?size=48',alt:e.name}),el('span',{},e.name)))
+    );
+    if(!grid.children.length) grid.append(el('div',{class:'hint'},'Trống'));
+  }
+  search.addEventListener('input',draw);
+  const uni=el('input',{type:'text',placeholder:'Unicode hoặc <a:name:id>'});
+  root.replaceChildren(el('div',{class:'modalbg',onclick:e=>{if(e.target.classList.contains('modalbg'))close();}},
+    el('div',{class:'modal'},
+      el('div',{class:'row',style:'margin-bottom:10px'},el('b',{},'Emoji'),el('button',{class:'btn ghost sm fit',type:'button',onclick:close},'Đóng')),
+      search, grid,
+      el('div',{class:'row',style:'margin-top:10px'},
+        uni,
+        el('button',{class:'btn sm fit',type:'button',onclick:()=>{onPick(uni.value.trim());close();}},'Dùng'),
+        el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{onPick('');close();}},'Xóa')
+      )
+    )
+  ));
+  draw(); search.focus();
+}
+
+function makeEmojiField(initVal, placeholder, onChange){
+  let val = initVal != null ? String(initVal) : '';
+  const inp = el('input',{type:'text',placeholder:placeholder||'Trống = không emoji'});
+  inp.value = val;
+  const btn = el('button',{class:'emojibtn',type:'button'}, val ? emojiEl(val) : '·');
+  btn.onclick = () => openEmojiPicker(code => { val=code||''; inp.value=val; btn.replaceChildren(val?emojiEl(val):'·'); if(onChange)onChange(val); });
+  inp.addEventListener('input', () => { val=inp.value; btn.replaceChildren(val?emojiEl(val):'·'); if(onChange)onChange(val); });
+  return { row: el('div',{class:'row'}, btn, inp), get: ()=>inp.value };
+}
+
+/* ---------- NAVIGATION ---------- */
+const TITLES = {
+  overview:'Tổng quan', sepay:'SePay & Bank', products:'Sản phẩm',
+  menus:'Menu & Bảng', bills:'Bill & Legit', channels:'Kênh & Tự động',
+  security:'Bảo mật', backup:'Host & Backup'
+};
+
+async function go(p){
+  S.page = p;
+  document.querySelectorAll('aside button').forEach(b=>b.classList.toggle('active', b.dataset.p===p));
+  $('#pagetitle').textContent = TITLES[p] || '';
+  const v = $('#view');
+  v.replaceChildren(el('div',{class:'hint'},'Đang tải...'));
+  try {
+    const map = {overview:pgOverview, sepay:pgSepay, products:pgProducts, menus:pgMenusHub, bills:pgBillsHub, channels:pgChannelsHub, security:pgSecurityHub, backup:pgBackup};
+    if (map[p]) await map[p](v);
+  } catch(e) {
+    console.error(e);
+    v.replaceChildren(el('div',{class:'card'}, el('h2',{},'Lỗi'), el('div',{class:'hint mono'}, String(e))));
+  }
+}
+
+async function loadGuild(){
+  if (!S.gid) return;
+  try { S.guild = await api('/guild/' + S.gid); }
+  catch(e) { S.guild = {channels:[], emojis:[], roles:[], settings:{}, welcome:{}}; }
+}
+
+/* ---------- 1. OVERVIEW ---------- */
+async function pgOverview(v){
+  const [me, cfg] = await Promise.all([api('/me'), api('/config')]);
+  S.me = me;
+  $('#botping').textContent = me.bot.latency + 'ms';
+  const sp = me.sepay || {};
+  const st = me.storage || {};
+
+  const urlIn = el('input',{type:'text',class:'mono',placeholder:'https://domain.com hoặc http://ip:port'});
+  urlIn.value = cfg.public_url || '';
+
+  v.replaceChildren(
+    el('div',{class:'grid g4',style:'margin-bottom:14px'},
+      el('div',{class:'card'},el('div',{class:'stat'},fmtVnd(sp.today_amount||0),el('small',{},'SePay hôm nay ('+(sp.today_count||0)+' GD)'))),
+      el('div',{class:'card'},el('div',{class:'stat'},sp.pending_count||0,el('small',{},'QR đang chờ'))),
+      el('div',{class:'card'},el('div',{class:'stat'},me.bot.latency+'ms',el('small',{},'Ping · '+fmtUp(me.bot.uptime)))),
+      el('div',{class:'card'},el('div',{class:'stat'},(st.db_size_kb||0)+' KB',el('small',{},(st.is_persistent?'Persistent':'Ổ tạm')+' · '+(st.platform||'Host'))))
+    ),
+    el('div',{class:'grid g2'},
+      el('div',{class:'card'},
+        el('h2',{},'Public URL (Host mới)', el('span',{class:'pill '+(st.is_persistent?'ok':'warn')}, st.is_persistent?'Volume OK':'Ổ tạm')),
+        el('div',{class:'row'},
+          urlIn,
+          el('button',{class:'btn fit',type:'button',onclick:async()=>{ await api('/config','POST',{public_url:urlIn.value.trim()}); toast('Đã lưu URL'); pgOverview(v); }},'Lưu'),
+          el('button',{class:'btn ghost fit',type:'button',onclick:async()=>{ await api('/config','POST',{public_url:''}); toast('Đã reset URL'); pgOverview(v); }},'Reset')
+        ),
+        el('div',{class:'hint mono',style:'margin-top:8px'},'Base: ' + (cfg.current_base_url||'-')),
+        el('div',{class:'hint mono',style:'margin-top:4px'},'SePay: ' + (cfg.current_base_url||'') + '/webhook/sepay')
+      ),
+      el('div',{class:'card'},
+        el('h2',{},'Giao diện & Trạng thái', el('span',{class:'pill '+(sp.enabled?'ok':'bad')}, sp.enabled?'SePay ON':'SePay OFF')),
+        el('div',{class:'row',style:'margin-bottom:10px'},
+          el('span',{class:'pill '+(sp.auth_ready?'ok':'warn')}, sp.auth_ready?'Apikey OK':'Chưa đặt Apikey'),
+          el('span',{class:'pill'}, me.guilds.length + ' Server · ' + me.menus + ' Menu')
+        ),
+        el('div',{class:'row'},
+          el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+            const r = await api('/lowkey/apply','POST',{});
+            toast('Đã áp dụng Lowkey cho ' + r.updated.length + ' cấu hình');
+          }},'Reset Lowkey UI'),
+          el('button',{class:'btn',type:'button',onclick:()=>go('sepay')},'Cài đặt SePay'),
+          el('button',{class:'btn ghost',type:'button',onclick:()=>go('backup')},'Backup / Restore')
+        )
+      )
+    )
+  );
+}
+
+/* ---------- 2. SEPAY & BANK ---------- */
+const BANKS = ['MB','VCB','TCB','ACB','BIDV','ICB','TPB','VPB','MSB','VIB','OCB','HDB','SHB','STB','EIB','SCB','CAKE','TIMO'];
+async function pgSepay(v){
+  if (!S.gid) return v.replaceChildren(el('div',{class:'hint'},'Chưa có server.'));
+  const d = await api('/guild/' + S.gid + '/sepay');
+  const bk = d.bank || {};
+  const cfg = d.config || {};
+  const sec = d.secret || {};
+  const sum = d.summary || {};
+
+  // Bank inputs
+  const selBank = el('select',{});
+  const bankSet = new Set(BANKS); if (bk.bank_code) bankSet.add(bk.bank_code.toUpperCase());
+  bankSet.forEach(code => selBank.append(el('option',{value:code}, code)));
+  selBank.value = (bk.bank_code || 'MB').toUpperCase();
+  const inAcc = el('input',{type:'text',class:'mono',placeholder:'Số tài khoản'}); inAcc.value = bk.account_no || '';
+  const inOwner = el('input',{type:'text',placeholder:'TEN CHU TAI KHOAN'}); inOwner.value = bk.account_name || '';
+
+  const qrImg = el('img',{class:'qr-img',alt:'QR'});
+  function updQr(){
+    const b = encodeURIComponent(selBank.value||'MB');
+    const a = encodeURIComponent((inAcc.value||'').trim());
+    qrImg.src = a ? `https://qr.sepay.vn/img?bank=${b}&acc=${a}&template=compact&amount=50000&des=TICKET1234` : '';
+  }
+  [selBank, inAcc].forEach(x=>x.addEventListener('input', updQr));
+  updQr();
+
+  // Toggles & channels
+  const chkEn = el('input',{type:'checkbox'}); chkEn.checked = cfg.enabled !== false;
+  const chkIn = el('input',{type:'checkbox'}); chkIn.checked = cfg.only_transfer_in !== false;
+  const chkExact = el('input',{type:'checkbox'}); chkExact.checked = cfg.check_exact_amount !== false;
+  const chkVip = el('input',{type:'checkbox'}); chkVip.checked = cfg.auto_vip_credit !== false;
+  const chFb = chanSelect(cfg.fallback_channel_id, {none:'— Tự chọn (log/bill) —'});
+  const chAll = chanSelect(cfg.all_log_channel_id, {none:'— Tắt mirror —'});
+
+  // Secret input
+  const inSec = el('input',{type:'text',class:'mono',placeholder:'Nhập API Key hoặc bấm Tạo mới'});
+  inSec.value = sec.raw || '';
+
+  // Test simulator
+  const tAmt = el('input',{type:'number',class:'mono',value:'50000'});
+  const tDesc = el('input',{type:'text',class:'mono',value:'TICKET1234 TEST'});
+
+  // Tables tabs
+  let tblTab = 'tx';
+  const tblBody = el('div',{class:'tbl-wrap'});
+  const tabBtns = el('div',{class:'tabs'});
+  function renderTable(){
+    tabBtns.replaceChildren(
+      el('button',{class:tblTab==='tx'?'active':'',onclick:()=>{tblTab='tx';renderTable();}}, 'Lịch sử SePay ('+(d.transactions||[]).length+')'),
+      el('button',{class:tblTab==='pending'?'active':'',onclick:()=>{tblTab='pending';renderTable();}}, 'QR đang chờ ('+(d.pending||[]).length+')')
+    );
+    if (tblTab === 'tx'){
+      const rows = d.transactions || [];
+      if (!rows.length) return tblBody.replaceChildren(el('div',{class:'hint'},'Chưa có giao dịch.'));
+      const tbl = el('table',{},
+        el('thead',{},el('tr',{},el('th',{},'Giờ'),el('th',{},'Số tiền'),el('th',{},'Nội dung'),el('th',{},'Mã'),el('th',{},'Trạng thái'))),
+        el('tbody',{}, ...rows.map(tx => {
+          const cls = tx.status==='matched'||tx.status==='fund' ? 'ok' : (tx.status==='underpaid'||tx.status==='expired'?'warn':(tx.status==='ignored_out'?'':'bad'));
+          return el('tr',{},
+            el('td',{class:'mono hint'}, tx.created_at || tx.transaction_date || '-'),
+            el('td',{class:'mono'}, (tx.transfer_type==='out'?'-':'+') + fmtVnd(tx.amount)),
+            el('td',{class:'mono'}, (tx.content||'').slice(0,60)),
+            el('td',{class:'mono'}, tx.matched_code || '-'),
+            el('td',{}, el('span',{class:'pill '+cls}, tx.status))
+          );
+        }))
+      );
+      tblBody.replaceChildren(tbl);
+    } else {
+      const rows = d.pending || [];
+      if (!rows.length) return tblBody.replaceChildren(el('div',{class:'hint'},'Chưa có mã QR nào.'));
+      const tbl = el('table',{},
+        el('thead',{},el('tr',{},el('th',{},'Mã'),el('th',{},'Số tiền'),el('th',{},'Nội dung'),el('th',{},'Trạng thái'),el('th',{},''))),
+        el('tbody',{}, ...rows.map(p => {
+          const cls = p.status==='paid'?'ok':(p.status==='pending'?'warn':'bad');
+          return el('tr',{},
+            el('td',{class:'mono'}, p.code),
+            el('td',{class:'mono'}, p.amount ? fmtVnd(p.amount) : 'Tự do'),
+            el('td',{class:'mono'}, (p.note||'').slice(0,40)),
+            el('td',{}, el('span',{class:'pill '+cls}, p.status)),
+            el('td',{style:'white-space:nowrap'},
+              p.status==='pending' ? el('button',{class:'btn sm ok',style:'margin-right:4px',onclick:async()=>{ await api(`/guild/${S.gid}/pending/${p.id}/status`,'POST',{status:'paid'}); toast('Đã đánh dấu Paid'); pgSepay(v); }},'Paid') : false,
+              p.status==='pending' ? el('button',{class:'btn sm ghost',onclick:async()=>{ await api(`/guild/${S.gid}/pending/${p.id}/status`,'POST',{status:'cancelled'}); toast('Đã hủy'); pgSepay(v); }},'Hủy') : false
+            )
+          );
+        }))
+      );
+      tblBody.replaceChildren(tbl);
+    }
+  }
+  renderTable();
+
+  v.replaceChildren(
+    el('div',{class:'grid g4',style:'margin-bottom:14px'},
+      el('div',{class:'card'},el('div',{class:'stat'},fmtVnd(sum.today_amount||0),el('small',{},'Hôm nay'))),
+      el('div',{class:'card'},el('div',{class:'stat'},fmtVnd(sum.total_amount||0),el('small',{},'Tổng ghi nhận'))),
+      el('div',{class:'card'},el('div',{class:'stat'},sum.total_count||0,el('small',{},'Tổng giao dịch'))),
+      el('div',{class:'card'},el('div',{class:'stat'},sum.pending_count||0,el('small',{},'QR chờ thanh toán')))
+    ),
+    el('div',{class:'grid split'},
+      el('div',{},
+        el('div',{class:'card'},
+          el('h2',{},'Tài khoản nhận tiền (VietQR)', el('span',{class:'pill'}, selBank.value)),
+          el('div',{class:'row',style:'align-items:flex-start;gap:14px'},
+            el('div',{},
+              el('label',{},'Ngân hàng'), selBank,
+              el('label',{},'Số tài khoản'), inAcc,
+              el('label',{},'Chủ tài khoản'), inOwner
+            ),
+            el('div',{class:'fit',style:'text-align:center'}, qrImg, el('div',{class:'hint',style:'margin-top:4px'},'QR Preview'))
+          )
+        ),
+        el('div',{class:'card'},
+          el('h2',{},'Cấu hình SePay Webhook', el('span',{class:'pill '+(cfg.enabled?'ok':'bad')}, cfg.enabled?'ON':'OFF')),
+          el('label',{},'Webhook URL (dán vào my.sepay.vn)'),
+          el('div',{class:'row'},
+            el('input',{type:'text',class:'mono',value:d.webhook_url||'',readonly:true}),
+            el('button',{class:'btn ghost fit',type:'button',onclick:()=>copyText(d.webhook_url,'Đã copy Webhook URL')},'Copy')
+          ),
+          el('label',{},'API Key (SePay chọn kiểu xác thực: API Key)'),
+          el('div',{class:'row'},
+            inSec,
+            el('button',{class:'btn ghost fit',type:'button',onclick:()=>copyText(inSec.value,'Đã copy API Key')},'Copy'),
+            el('button',{class:'btn ghost fit',type:'button',onclick:async()=>{
+              const r = await api('/sepay/secret','POST',{secret:inSec.value.trim()});
+              toast('Đã lưu API Key'); pgSepay(v);
+            }},'Lưu Key'),
+            el('button',{class:'btn ghost fit',type:'button',onclick:async()=>{
+              const r = await api('/sepay/secret','POST',{rotate:true});
+              toast('Đã tạo Key mới'); pgSepay(v);
+            }},'Tạo mới')
+          ),
+          el('div',{class:'hint mono',style:'margin-top:6px'}, sec.header_example ? ('Header: Authorization: ' + sec.header_example) : 'Chưa đặt API Key (Webhook đang mở tự do).'),
+          el('div',{class:'grid g2',style:'margin-top:10px'},
+            el('div',{},
+              el('label',{class:'chk'}, chkEn, 'Bật SePay Webhook'),
+              el('label',{class:'chk'}, chkIn, 'Chỉ nhận tiền vào (in)')
+            ),
+            el('div',{},
+              el('label',{class:'chk'}, chkExact, 'Cảnh báo chuyển thiếu tiền'),
+              el('label',{class:'chk'}, chkVip, 'Tự cộng doanh thu / VIP')
+            )
+          ),
+          el('div',{class:'grid g2',style:'margin-top:6px'},
+            el('div',{}, el('label',{},'Kênh chưa khớp (Fallback)'), chFb),
+            el('div',{}, el('label',{},'Kênh log mọi tiền vào (Mirror)'), chAll)
+          ),
+          el('div',{style:'margin-top:12px'},
+            el('button',{class:'btn',type:'button',onclick:async()=>{
+              await api('/guild/'+S.gid+'/sepay','POST',{
+                bank:{bank_code:selBank.value, account_no:inAcc.value.trim(), account_name:inOwner.value.trim()},
+                config:{
+                  enabled:chkEn.checked, only_transfer_in:chkIn.checked,
+                  check_exact_amount:chkExact.checked, auto_vip_credit:chkVip.checked,
+                  fallback_channel_id:chFb.value, all_log_channel_id:chAll.value
+                }
+              });
+              toast('Đã lưu SePay & Bank');
+              pgSepay(v);
+            }},'Lưu cấu hình SePay')
+          )
+        )
+      ),
+      el('div',{},
+        el('div',{class:'card'},
+          el('h2',{},'Giả lập Webhook SePay (Test)'),
+          el('div',{class:'grid g2'},
+            el('div',{}, el('label',{},'Số tiền (VNĐ)'), tAmt),
+            el('div',{}, el('label',{},'Nội dung CK'), tDesc)
+          ),
+          el('div',{style:'margin-top:10px'},
+            el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+              const r = await api('/sepay/test','POST',{amount:parseInt(tAmt.value||'50000',10), content:tDesc.value.trim()});
+              const st0 = r.result?.results?.[0]?.status || 'ok';
+              toast('Test xong: ' + st0);
+              pgSepay(v);
+            }},'Gửi Test Webhook')
+          )
+        ),
+        el('div',{class:'card'}, tabBtns, tblBody)
+      )
+    )
+  );
+}
+
+/* ---------- 3. PRODUCTS ---------- */
+async function pgProducts(v){
+  const r = await api('/products');
+  const items = r.products || [];
+  const box = el('div');
+  const chSend = chanSelect('0',{none:'— Chọn kênh gửi —'});
+
+  function draw(){
+    box.replaceChildren(...items.map((p,i)=>{
+      const fId = el('input',{type:'text',class:'mono',placeholder:'id',value:p.id||''}); fId.oninput=()=>p.id=fId.value;
+      const fName = el('input',{type:'text',placeholder:'Tên sản phẩm',value:p.name||''}); fName.oninput=()=>p.name=fName.value;
+      const fCat = el('input',{type:'text',placeholder:'Danh mục',value:p.category||''}); fCat.oninput=()=>p.category=fCat.value;
+      const fPrice = el('input',{type:'number',class:'mono',placeholder:'45000',value:p.price||0}); fPrice.oninput=()=>p.price=parseInt(fPrice.value||'0',10)||0;
+      const fDisp = el('input',{type:'text',placeholder:'45k / 1T',value:p.price_display||''}); fDisp.oninput=()=>p.price_display=fDisp.value;
+      const fStock = el('input',{type:'text',placeholder:'Còn hàng',value:p.stock||''}); fStock.oninput=()=>p.stock=fStock.value;
+      const fWar = el('input',{type:'text',placeholder:'1-1 · 30 ngày',value:p.warranty||''}); fWar.oninput=()=>p.warranty=fWar.value;
+      const fDesc = el('input',{type:'text',placeholder:'Mô tả ngắn 1 dòng',value:p.description||''}); fDesc.oninput=()=>p.description=fDesc.value;
+      return el('div',{class:'opt'},
+        el('div',{class:'row',style:'margin-bottom:6px'},
+          el('div',{style:'flex:.6'},fId), el('div',{style:'flex:1.4'},fName), fCat,
+          el('div',{style:'flex:.7'},fPrice), el('div',{style:'flex:.8'},fDisp),
+          el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{items.splice(i,1);draw();}},'Xóa')
+        ),
+        el('div',{class:'row'},
+          el('div',{style:'flex:.7'},fStock), el('div',{style:'flex:.9'},fWar), el('div',{style:'flex:2'},fDesc)
+        )
+      );
+    }));
+    if (!items.length) box.append(el('div',{class:'hint'},'Chưa có sản phẩm.'));
+  }
+  draw();
+
+  v.replaceChildren(
+    el('div',{class:'card'},
+      el('h2',{},'Đăng nhanh lên Discord'),
+      el('div',{class:'row'},
+        chSend,
+        el('button',{class:'btn ghost fit',type:'button',onclick:async()=>{
+          if(chSend.value==='0') return toast('Chọn kênh',true);
+          await api('/products','PUT',{products:items});
+          await api('/panel/send','POST',{guild_id:S.gid, channel_id:chSend.value});
+          toast('Đã gửi Gian hàng');
+        }},'Gửi Gian hàng'),
+        el('button',{class:'btn fit',type:'button',onclick:async()=>{
+          if(chSend.value==='0') return toast('Chọn kênh',true);
+          await api('/products','PUT',{products:items});
+          await api('/banggia/send','POST',{guild_id:S.gid, channel_id:chSend.value});
+          toast('Đã gửi Bảng giá');
+        }},'Gửi Bảng giá')
+      )
+    ),
+    el('div',{class:'card'},
+      el('h2',{},'Danh mục sản phẩm ('+items.length+')',
+        el('div',{class:'row fit'},
+          el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{ items.push({id:'sp_'+(items.length+1),name:'',category:'Khác',price:0,price_display:'',stock:'Còn hàng',badge:'',description:'',warranty:'1-1',image_url:''}); draw(); }},'+ Thêm'),
+          el('button',{class:'btn sm fit',type:'button',onclick:async()=>{ await api('/products','PUT',{products:items}); toast('Đã lưu sản phẩm'); pgProducts(v); }},'Lưu tất cả')
+        )
+      ),
+      box
+    )
+  );
+}
+
+/* ---------- 4. MENU & BẢNG HUB ---------- */
+async function pgMenusHub(v){
+  let sub = 'select';
+  const nav = el('div',{class:'tabs'});
+  const body = el('div');
+  const tabs = [
+    ['select','Select Menu'], ['ticket','Ticket Panel'], ['ticket_in','Trong Ticket'],
+    ['qr','VietQR UI'], ['banggia','Bảng giá'], ['panel','Gian hàng']
+  ];
+  async function draw(){
+    nav.replaceChildren(...tabs.map(([k,lbl])=>el('button',{class:sub===k?'active':'',onclick:()=>{sub=k;draw();}},lbl)));
+    body.replaceChildren(el('div',{class:'hint'},'Đang tải...'));
+    if (sub==='select') await renderSelectMenus(body);
+    else if (sub==='ticket') await renderTicketPanel(body);
+    else if (sub==='ticket_in') await renderTicketInside(body);
+    else if (sub==='qr') await renderQrUi(body);
+    else if (sub==='banggia') await renderBanggia(body);
+    else if (sub==='panel') await renderStorePanel(body);
+  }
+  v.replaceChildren(nav, body);
+  draw();
+}
+
+function newMenu(name){
+  return {name,layout_mode:'container_v2',use_accent:false,show_dividers:true,buttons_per_row:3,mid_content:'',title:'',description:'',color:'#1E1F22',image:'',thumbnail:'',footer:'',placeholder:'Chọn một mục...',options:[],buttons:[],last_guild_id:'0',last_channel_id:'0',last_message_id:'0'};
+}
+
+async function renderSelectMenus(v){
+  const r = await api('/menus'); S.menus = r.menus || {};
+  if (S.curName && !S.menus[S.curName]) { S.curName=null; S.cur=null; }
+  const list = el('div',{class:'list'});
+  const editor = el('div'); const side = el('div');
+
+  function drawList(){
+    list.replaceChildren(...Object.keys(S.menus).map(n=>{
+      const m0 = S.menus[n];
+      return el('div',{class:'it'+(n===S.curName?' active':''),onclick:()=>{ S.curName=n; S.cur=JSON.parse(JSON.stringify(m0)); drawList(); drawEditor(); drawSide(); }},
+        n, el('small',{},(m0.options||[]).length+'o·'+(m0.buttons||[]).length+'b'));
+    }));
+    if (!Object.keys(S.menus).length) list.append(el('div',{class:'hint'},'Trống'));
+  }
+
+  let domMode, domTitle, domDesc, domColor, domPlh, domImage, domFooter, optRefs=[], btnRefs=[];
+  function collect(){
+    if (!S.cur) return null;
+    if (domMode) S.cur.layout_mode = domMode.value;
+    if (domTitle) S.cur.title = domTitle.value;
+    if (domDesc) S.cur.description = domDesc.value;
+    if (domColor) S.cur.color = domColor.value;
+    if (domPlh) S.cur.placeholder = domPlh.value;
+    if (domImage) S.cur.image = domImage.value.trim();
+    if (domFooter) S.cur.footer = domFooter.value;
+    S.cur.options = optRefs.map(x=>({label:x.lab.value.trim(),emoji:x.emoji||'',description:x.de.value.trim(),content:x.co.value,image:''})).filter(o=>o.label);
+    S.cur.buttons = btnRefs.map(x=>({label:x.lab.value.trim(),emoji:x.emoji||'',style:x.sty.value,action:x.act.value,url:x.url.value.trim(),content:x.co.value,image:''})).filter(b=>b.label);
+    return S.cur;
+  }
+
+  function drawEditor(){
+    if (!S.cur) return editor.replaceChildren(el('div',{class:'card'},el('div',{class:'hint'},'Chọn hoặc tạo menu.')));
+    const m = S.cur;
+    const upd = () => { collect(); drawSide(); };
+    domMode = el('select',{}, el('option',{value:'classic'},'Classic Embed'), el('option',{value:'container_v2'},'Card Container V2'));
+    domMode.value = m.layout_mode || 'classic'; domMode.onchange = upd;
+    domTitle = el('input',{type:'text',value:m.title||'',placeholder:'Tiêu đề'}); domTitle.oninput = upd;
+    domDesc = el('textarea',{placeholder:'Mô tả ngắn'}); domDesc.value = m.description||''; domDesc.oninput = upd;
+    domColor = el('input',{type:'color',value:m.color||'#1E1F22'}); domColor.oninput = upd;
+    domPlh = el('input',{type:'text',value:m.placeholder||'',placeholder:'Placeholder dropdown'}); domPlh.oninput = upd;
+    domImage = el('input',{type:'text',value:m.image||'',placeholder:'Banner URL'}); domImage.oninput = upd;
+    domFooter = el('input',{type:'text',value:m.footer||'',placeholder:'Footer'}); domFooter.oninput = upd;
+
+    const optsBox = el('div'); optRefs=[];
+    function drawOpts(){
+      optsBox.replaceChildren(); optRefs=[];
+      (m.options||[]).forEach((o,i)=>{
+        const ref={emoji:o.emoji||''};
+        const eb=el('button',{class:'emojibtn',type:'button',onclick:()=>openEmojiPicker(c=>{ref.emoji=c;eb.replaceChildren(c?emojiEl(c):'·');upd();})}, ref.emoji?emojiEl(ref.emoji):'·');
+        ref.lab=el('input',{type:'text',placeholder:'Label',value:o.label||''}); ref.lab.oninput=upd;
+        ref.de=el('input',{type:'text',placeholder:'Mô tả',value:o.description||''}); ref.de.oninput=upd;
+        ref.co=el('textarea',{placeholder:'Nội dung trả về'}); ref.co.value=o.content||''; ref.co.oninput=upd;
+        optsBox.append(el('div',{class:'opt'},
+          el('div',{class:'head'}, eb, ref.lab, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{collect();m.options.splice(i,1);drawOpts();upd();}},'✕')),
+          ref.de, ref.co
+        ));
+        optRefs.push(ref);
+      });
+    }
+    drawOpts();
+
+    const btnsBox = el('div'); btnRefs=[];
+    function drawBtns(){
+      btnsBox.replaceChildren(); btnRefs=[];
+      (m.buttons||[]).forEach((b,i)=>{
+        const ref={emoji:b.emoji||''};
+        const eb=el('button',{class:'emojibtn',type:'button',onclick:()=>openEmojiPicker(c=>{ref.emoji=c;eb.replaceChildren(c?emojiEl(c):'·');upd();})}, ref.emoji?emojiEl(ref.emoji):'·');
+        ref.lab=el('input',{type:'text',placeholder:'Tên nút',value:b.label||''}); ref.lab.oninput=upd;
+        ref.sty=el('select',{},el('option',{value:'secondary'},'Secondary'),el('option',{value:'primary'},'Primary'),el('option',{value:'success'},'Success'),el('option',{value:'danger'},'Danger'),el('option',{value:'link'},'Link'));
+        ref.sty.value=b.style||'secondary'; ref.sty.onchange=upd;
+        ref.act=el('select',{},el('option',{value:'msg'},'Tin riêng'),el('option',{value:'ticket_buy'},'Ticket Mua'),el('option',{value:'ticket_ask'},'Ticket Hỏi'),el('option',{value:'vietqr'},'VietQR'),el('option',{value:'link'},'URL'));
+        ref.act.value=b.action||'msg'; ref.act.onchange=upd;
+        ref.url=el('input',{type:'text',placeholder:'https://...',value:b.url||''}); ref.url.oninput=upd;
+        ref.co=el('input',{type:'text',placeholder:'Nội dung tin riêng',value:b.content||''}); ref.co.oninput=upd;
+        btnsBox.append(el('div',{class:'opt'},
+          el('div',{class:'head'}, eb, ref.lab, ref.sty, ref.act, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{collect();m.buttons.splice(i,1);drawBtns();upd();}},'✕')),
+          el('div',{class:'row'}, ref.co, ref.url)
+        ));
+        btnRefs.push(ref);
+      });
+    }
+    drawBtns();
+
+    editor.replaceChildren(
+      el('div',{class:'card'},
+        el('h2',{},'Menu: ' + S.curName),
+        el('div',{class:'row'}, el('div',{},el('label',{},'Kiểu'),domMode), el('div',{class:'fit'},el('label',{},'Màu'),domColor)),
+        el('label',{},'Tiêu đề'), domTitle,
+        el('label',{},'Mô tả'), domDesc,
+        el('div',{class:'grid g2'}, el('div',{},el('label',{},'Banner'),domImage), el('div',{},el('label',{},'Footer'),domFooter)),
+        el('label',{},'Placeholder Dropdown'), domPlh
+      ),
+      el('div',{class:'card'},
+        el('h2',{},'Dropdown Options', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{collect();m.options.push({label:'',emoji:'',description:'',content:'',image:''});drawOpts();}},'+ Option')),
+        optsBox
+      ),
+      el('div',{class:'card'},
+        el('h2',{},'Buttons', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{collect();m.buttons.push({label:'',emoji:'',style:'secondary',action:'msg',url:'',content:'',image:''});drawBtns();}},'+ Nút')),
+        btnsBox
+      )
+    );
+  }
+
+  function drawSide(){
+    if (!S.cur) return side.replaceChildren();
+    const m = S.cur;
+    const pv = el('div',{class:m.layout_mode==='container_v2'?'pv-v2':'pv',style:m.layout_mode==='classic'?`border-left-color:${m.color}`:''});
+    if (m.title) { const t=el('div',{class:'t'}); richText(t,m.title); pv.append(t); }
+    if (m.description) { const d=el('div',{class:'d'}); richText(d,m.description); pv.append(d); }
+    if (m.image) pv.append(el('img',{class:'big',src:m.image,onerror:function(){this.remove();}}));
+    const pvB = el('div',{class:'pv-btns'});
+    (m.buttons||[]).forEach(b=>{
+      const d=el('div',{class:'d-btn '+(b.style||'secondary')});
+      if(b.emoji) d.append(emojiEl(b.emoji));
+      d.append(document.createTextNode(' '+(b.label||'')));
+      pvB.append(d);
+    });
+    const ch = chanSelect(m.last_channel_id!=='0'&&m.last_guild_id===S.gid?m.last_channel_id:'0');
+    async function save(){
+      const j = await api('/menus/'+encodeURIComponent(S.curName),'PUT', collect());
+      S.menus[S.curName]=j.menu; S.cur=JSON.parse(JSON.stringify(j.menu));
+      toast('Đã lưu'); drawList(); drawSide();
+    }
+    async function send(mode){
+      if(ch.value==='0') return toast('Chọn kênh',true);
+      await save();
+      const j = await api('/menus/'+encodeURIComponent(S.curName)+'/send','POST',{guild_id:S.gid,channel_id:ch.value,mode});
+      S.menus[S.curName]=j.menu; S.cur=JSON.parse(JSON.stringify(j.menu));
+      toast('Đã gửi lên Discord'); drawSide();
+    }
+    side.replaceChildren(
+      el('div',{class:'card'}, el('h2',{},'Preview'), pv, pvB),
+      el('div',{class:'card'},
+        el('label',{},'Kênh'), ch,
+        el('div',{class:'row',style:'margin-top:10px'},
+          el('button',{class:'btn',type:'button',onclick:()=>send('new')},'Gửi mới'),
+          el('button',{class:'btn ghost',type:'button',disabled:!(m.last_message_id&&m.last_message_id!=='0'),onclick:()=>send('update')},'Cập nhật')
+        ),
+        el('div',{class:'row',style:'margin-top:8px'},
+          el('button',{class:'btn ghost',type:'button',onclick:save},'Lưu'),
+          el('button',{class:'btn bad',type:'button',onclick:async()=>{ if(!confirm('Xóa?'))return; await api('/menus/'+encodeURIComponent(S.curName),'DELETE'); delete S.menus[S.curName]; S.cur=null; S.curName=null; drawList(); drawEditor(); drawSide(); }},'Xóa')
+        )
+      )
+    );
+  }
+
+  v.replaceChildren(el('div',{class:'grid split3'},
+    el('div',{class:'card'},
+      el('button',{class:'btn',style:'width:100%;margin-bottom:10px',type:'button',onclick:()=>{
+        const n = prompt('Tên menu (a-z, 0-9, -, _):','menu1'); if(!n) return;
+        const name = n.trim().toLowerCase();
+        if(!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) return toast('Tên không hợp lệ',true);
+        S.menus[name]=newMenu(name); S.curName=name; S.cur=newMenu(name); drawList(); drawEditor(); drawSide();
+      }},'+ Tạo menu'),
+      list
+    ),
+    editor, side
+  ));
+  drawList(); drawEditor(); drawSide();
+}
+
+async function renderTicketPanel(v){
+  const res = await api('/ticket-panel');
+  const cfg = res.config || {};
+  cfg.buttons = cfg.buttons || {buy:{label:'Mua',emoji:'',style:'secondary'},ask:{label:'Hỏi / BH',emoji:'',style:'secondary'},qr:{label:'QR',emoji:'',style:'secondary'}};
+  const fT=el('input',{type:'text',value:cfg.title||''});
+  const fD=el('textarea',{}); fD.value=cfg.description||'';
+  const fC=el('input',{type:'color',value:cfg.color||'#1E1F22'});
+  const fB=el('input',{type:'text',value:cfg.banner_url||'',placeholder:'Banner URL'});
+  const fF=el('input',{type:'text',value:cfg.footer||'',placeholder:'Footer (để trống cho gọn)'});
+  const ch=chanSelect('0');
+
+  const btnInputs = ['buy','ask','qr'].map(k=>{
+    const b = cfg.buttons[k] = cfg.buttons[k] || {label:k,emoji:'',style:'secondary'};
+    const em = makeEmojiField(b.emoji, 'Emoji');
+    const lb = el('input',{type:'text',value:b.label||''});
+    const st = el('select',{},el('option',{value:'secondary'},'Secondary'),el('option',{value:'primary'},'Primary'),el('option',{value:'success'},'Success'),el('option',{value:'danger'},'Danger'));
+    st.value = b.style || 'secondary';
+    return {k, em, lb, st, node: el('div',{class:'opt'}, el('label',{},k.toUpperCase()), el('div',{class:'row'}, em.row, lb, st))};
+  });
+
+  async function save(){
+    cfg.title=fT.value; cfg.description=fD.value; cfg.color=fC.value; cfg.banner_url=fB.value.trim(); cfg.footer=fF.value;
+    btnInputs.forEach(x=>{ cfg.buttons[x.k]={label:x.lb.value, emoji:x.em.get(), style:x.st.value}; });
+    await api('/ticket-panel','PUT',cfg);
+    toast('Đã lưu Ticket Panel');
+  }
+
+  v.replaceChildren(el('div',{class:'grid split'},
+    el('div',{class:'card'},
+      el('h2',{},'Ticket Panel'),
+      el('div',{class:'row'}, el('div',{},el('label',{},'Tiêu đề'),fT), el('div',{class:'fit'},el('label',{},'Màu'),fC)),
+      el('label',{},'Mô tả'), fD,
+      el('div',{class:'grid g2'}, el('div',{},el('label',{},'Banner'),fB), el('div',{},el('label',{},'Footer'),fF)),
+      ...btnInputs.map(x=>x.node)
+    ),
+    el('div',{class:'card'},
+      el('h2',{},'Lưu & Gửi'),
+      el('label',{},'Kênh nhận'), ch,
+      el('div',{class:'row',style:'margin-top:12px'},
+        el('button',{class:'btn ghost',type:'button',onclick:save},'Lưu'),
+        el('button',{class:'btn',type:'button',onclick:async()=>{ if(ch.value==='0')return toast('Chọn kênh',true); await save(); await api('/ticket-panel/send','POST',{guild_id:S.gid,channel_id:ch.value}); toast('Đã gửi'); }},'Gửi lên kênh')
+      )
+    )
+  ));
+}
+
+async function renderTicketInside(v){
+  const res = await api('/menus-ui-config');
+  const cfg = res.config || {};
+  const ti = cfg.ticket_inside || {};
+  const war = cfg.warranty || {};
+  const fPing=el('input',{type:'text',value:ti.welcome_ping||'{user}'});
+  const fWait=el('input',{type:'text',value:ti.status_waiting_text||'Chờ nhận'});
+  const fClaim=el('input',{type:'text',value:ti.claim_reply||'{staff} đã nhận.'});
+  const fHint=el('input',{type:'text',value:ti.welcome_hint||''});
+  const fWT=el('input',{type:'text',value:war.title||'Bảo hành'});
+  const fWD=el('textarea',{}); fWD.value=war.description||'';
+
+  v.replaceChildren(el('div',{class:'grid g2'},
+    el('div',{class:'card'},
+      el('h2',{},'Phòng Ticket'),
+      el('label',{},'Ping khi mở'), fPing,
+      el('label',{},'Trạng thái chờ'), fWait,
+      el('label',{},'Tin khi Claim'), fClaim,
+      el('label',{},'Ghi chú thêm (trống = gọn)'), fHint
+    ),
+    el('div',{class:'card'},
+      el('h2',{},'Bảo hành'),
+      el('label',{},'Tiêu đề'), fWT,
+      el('label',{},'Nội dung'), fWD
+    )
+  ), el('button',{class:'btn',type:'button',onclick:async()=>{
+    cfg.ticket_inside = {...ti, welcome_ping:fPing.value, status_waiting_text:fWait.value, claim_reply:fClaim.value, welcome_hint:fHint.value};
+    cfg.warranty = {...war, title:fWT.value, description:fWD.value};
+    await api('/menus-ui-config','PUT',cfg);
+    toast('Đã lưu');
+  }},'Lưu cấu hình'));
+}
+
+async function renderQrUi(v){
+  const res = await api('/qr-config');
+  const c = res.config || {};
+  const fMin=el('input',{type:'number',class:'mono',value:c.qr_minutes||10});
+  const fT=el('input',{type:'text',value:c.qr_title||'VietQR · {minutes}p'});
+  const fC=el('input',{type:'color',value:c.qr_color||'#1E1F22'});
+  const fF=el('input',{type:'text',value:c.qr_bottom_footer||'{code} · {minutes}p'});
+  const fPaidT=el('input',{type:'text',value:c.paid_title||'Đã nhận · {amount}'});
+  const fPaidC=el('input',{type:'color',value:c.paid_color||'#23A559'});
+  const fExpT=el('input',{type:'text',value:c.expired_title||'Hết hạn · {code}'});
+  const fExpN=el('input',{type:'text',value:c.expired_notice_text||'QR `{code}` hết hạn.'});
+
+  v.replaceChildren(el('div',{class:'card'},
+    el('h2',{},'Giao diện Embed .qr & SePay'),
+    el('div',{class:'grid g3'},
+      el('div',{},el('label',{},'Hạn QR (phút)'),fMin),
+      el('div',{},el('label',{},'Tiêu đề .qr'),fT),
+      el('div',{},el('label',{},'Màu .qr'),fC)
+    ),
+    el('label',{},'Footer .qr'), fF,
+    el('div',{class:'grid g2'},
+      el('div',{},el('label',{},'Tiêu đề tiền về'),fPaidT),
+      el('div',{},el('label',{},'Màu tiền về'),fPaidC)
+    ),
+    el('div',{class:'grid g2'},
+      el('div',{},el('label',{},'Tiêu đề hết hạn'),fExpT),
+      el('div',{},el('label',{},'Tin báo hết hạn'),fExpN)
+    ),
+    el('div',{style:'margin-top:12px'},
+      el('button',{class:'btn',type:'button',onclick:async()=>{
+        await api('/qr-config','PUT',{...c, qr_minutes:parseInt(fMin.value||'10',10)||10, qr_title:fT.value, qr_color:fC.value, qr_bottom_footer:fF.value, paid_title:fPaidT.value, paid_color:fPaidC.value, expired_title:fExpT.value, expired_notice_text:fExpN.value});
+        toast('Đã lưu QR UI');
+      }},'Lưu')
+    )
+  ));
+}
+
+async function renderBanggia(v){
+  const res = await api('/banggia-config'); const c = res.config || {};
+  const fT=el('input',{type:'text',value:c.title||'Bảng giá'});
+  const fD=el('textarea',{}); fD.value=c.description||'';
+  const fB=el('textarea',{placeholder:'Để trống = tự lấy từ Sản phẩm'}); fB.value=c.body||'';
+  const fBan=el('input',{type:'text',value:c.banner_url||'server',placeholder:'server hoặc https://...'});
+  const ch=chanSelect('0');
+  async function save(){ await api('/banggia-config','PUT',{...c, title:fT.value, description:fD.value, body:fB.value, banner_url:fBan.value.trim()}); toast('Đã lưu'); }
+  v.replaceChildren(el('div',{class:'card'},
+    el('h2',{},'Bảng giá (.banggia)'),
+    el('label',{},'Tiêu đề'), fT,
+    el('label',{},'Mô tả (trống = gọn)'), fD,
+    el('label',{},'Nội dung tự do (trống = đồng bộ Sản phẩm)'), fB,
+    el('label',{},'Banner'), fBan,
+    el('div',{class:'row',style:'margin-top:12px'},
+      ch,
+      el('button',{class:'btn ghost fit',type:'button',onclick:save},'Lưu'),
+      el('button',{class:'btn fit',type:'button',onclick:async()=>{ if(ch.value==='0')return toast('Chọn kênh',true); await save(); await api('/banggia/send','POST',{guild_id:S.gid,channel_id:ch.value}); toast('Đã gửi'); }},'Gửi')
+    )
+  ));
+}
+
+async function renderStorePanel(v){
+  const res = await api('/panel-config'); const c = res.config || {};
+  const fT=el('input',{type:'text',value:c.title||'Store'});
+  const fD=el('textarea',{}); fD.value=c.description||'';
+  const fBan=el('input',{type:'text',value:c.banner_url||'',placeholder:'Banner URL'});
+  const fF=el('input',{type:'text',value:c.footer||''});
+  const ch=chanSelect('0');
+  async function save(){ await api('/panel-config','PUT',{...c, title:fT.value, description:fD.value, banner_url:fBan.value.trim(), footer:fF.value}); toast('Đã lưu'); }
+  v.replaceChildren(el('div',{class:'card'},
+    el('h2',{},'Gian hàng (.storepanel)'),
+    el('label',{},'Tiêu đề'), fT,
+    el('label',{},'Mô tả'), fD,
+    el('div',{class:'grid g2'}, el('div',{},el('label',{},'Banner'),fBan), el('div',{},el('label',{},'Footer'),fF)),
+    el('div',{class:'row',style:'margin-top:12px'},
+      ch,
+      el('button',{class:'btn ghost fit',type:'button',onclick:save},'Lưu'),
+      el('button',{class:'btn fit',type:'button',onclick:async()=>{ if(ch.value==='0')return toast('Chọn kênh',true); await save(); await api('/panel/send','POST',{guild_id:S.gid,channel_id:ch.value}); toast('Đã gửi'); }},'Gửi')
+    )
+  ));
+}
+
+/* ---------- 5. BILL & LEGIT HUB ---------- */
+async function pgBillsHub(v){
+  let sub = 'bill';
+  const nav = el('div',{class:'tabs'});
+  const body = el('div');
+  async function draw(){
+    nav.replaceChildren(
+      el('button',{class:sub==='bill'?'active':'',onclick:()=>{sub='bill';draw();}},'Bill & Emoji'),
+      el('button',{class:sub==='legit'?'active':'',onclick:()=>{sub='legit';draw();}},'Legit')
+    );
+    body.replaceChildren(el('div',{class:'hint'},'Đang tải...'));
+    if (sub==='bill'){
+      const [cfgRes, bRes] = await Promise.all([api('/bill-config'), S.gid?api('/guild/'+S.gid+'/bills'):{bills:[]}]);
+      const cfg = cfgRes.config || {};
+      const rules = Array.isArray(cfg.product_emojis) ? cfg.product_emojis : [];
+      const fPre=el('input',{type:'text',value:cfg.prefix||'·'});
+      const fPend=el('input',{type:'text',value:cfg.pending_text||'Đang làm'});
+      const fDone=el('input',{type:'text',value:cfg.done_text||'Done'});
+      const rulesBox = el('div');
+      function drawR(){
+        rulesBox.replaceChildren(...rules.map((r,i)=>{
+          const kw=el('input',{type:'text',placeholder:'ytb, nitro',value:r.keywords||''}); kw.oninput=()=>r.keywords=kw.value;
+          const eb=makeEmojiField(r.emoji,'Emoji',val=>r.emoji=val);
+          return el('div',{class:'row',style:'margin-bottom:6px'}, kw, eb.row, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{rules.splice(i,1);drawR();}},'✕'));
+        }));
+      }
+      drawR();
+      const recent = (bRes.bills||[]).map(b=>{
+        const pick=el('button',{class:'emojibtn',type:'button'}, b.active_emoji?emojiEl(b.active_emoji):'+');
+        pick.onclick=()=>openEmojiPicker(async code=>{
+          await api('/guild/'+S.gid+'/bills/update','POST',{bill_no:b.bill_no, value:code||'clear', emoji_only:!!code});
+          toast('Đã cập nhật #' + b.bill_no); draw();
+        });
+        return el('div',{class:'row',style:'padding:6px 0;border-bottom:1px solid var(--line)'},
+          el('div',{}, el('b',{class:'mono'},'#'+b.bill_no+' '), b.clean_name, el('div',{class:'hint'},'@'+b.customer_name+' · x'+b.quantity)),
+          el('span',{class:'pill fit '+(b.is_done?'ok':'warn')}, b.is_done?'Done':'Pending'),
+          pick
+        );
+      });
+      body.replaceChildren(el('div',{class:'grid split'},
+        el('div',{class:'card'},
+          el('h2',{},'Định dạng Bill'),
+          el('div',{class:'grid g3'}, el('div',{},el('label',{},'Prefix'),fPre), el('div',{},el('label',{},'Đang làm'),fPend), el('div',{},el('label',{},'Done'),fDone)),
+          el('h2',{style:'margin-top:14px'},'Emoji theo từ khóa', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{rules.push({keywords:'',emoji:''});drawR();}},'+ Thêm')),
+          rulesBox,
+          el('div',{class:'row',style:'margin-top:12px'},
+            el('button',{class:'btn',type:'button',onclick:async()=>{
+              await api('/bill-config','PUT',{...cfg, prefix:fPre.value, pending_text:fPend.value, done_text:fDone.value, product_emojis:rules.filter(x=>x.keywords&&x.emoji)});
+              toast('Đã lưu Bill');
+            }},'Lưu'),
+            el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+              const r=await api('/guild/'+S.gid+'/bills/refresh','POST',{limit:25});
+              toast(`Đã làm mới ${r.updated}/${r.total} bill`);
+            }},'Refresh 25 Bill')
+          )
+        ),
+        el('div',{class:'card'}, el('h2',{},'20 Bill gần nhất'), recent.length?recent:el('div',{class:'hint'},'Chưa có bill.'))
+      ));
+    } else {
+      const res = await api('/legit-config'); const c = res.config || {};
+      const fBtn=el('input',{type:'text',value:c.button_label||'Gửi Legit'});
+      const fEm=makeEmojiField(c.button_emoji,'');
+      const fTi=el('input',{type:'text',value:c.embed_title||'Legit'});
+      const fStar=makeEmojiField(c.star_emoji||'★','');
+      const fCol=el('input',{type:'color',value:c.embed_color||'#1E1F22'});
+      const ch=chanSelect(S.guild?.settings?.legit_channel_id||'0');
+      async function save(){
+        await api('/legit-config','PUT',{...c, button_label:fBtn.value, button_emoji:fEm.get(), embed_title:fTi.value, star_emoji:fStar.get()||'★', embed_color:fCol.value, review_color:fCol.value});
+        if(ch.value!=='0') await api('/guild/'+S.gid+'/settings','POST',{legit_channel_id:ch.value});
+        toast('Đã lưu Legit');
+      }
+      body.replaceChildren(el('div',{class:'card'},
+        el('h2',{},'Cấu hình Legit'),
+        el('div',{class:'grid g2'}, el('div',{},el('label',{},'Tên nút'),fBtn), el('div',{},el('label',{},'Emoji nút'),fEm.row)),
+        el('div',{class:'grid g3'}, el('div',{},el('label',{},'Tiêu đề'),fTi), el('div',{},el('label',{},'Icon sao'),fStar.row), el('div',{},el('label',{},'Màu'),fCol)),
+        el('label',{},'Kênh Legit'), ch,
+        el('div',{class:'row',style:'margin-top:12px'},
+          el('button',{class:'btn',type:'button',onclick:save},'Lưu'),
+          el('button',{class:'btn ghost',type:'button',onclick:async()=>{ if(ch.value==='0')return toast('Chọn kênh',true); await save(); await api('/legit/send-test','POST',{guild_id:S.gid,channel_id:ch.value}); toast('Đã gửi test'); }},'Gửi thử')
+        )
+      ));
+    }
+  }
+  v.replaceChildren(nav, body);
+  draw();
+}
+
+/* ---------- 6. CHANNELS & AUTOMATIONS ---------- */
+async function pgChannelsHub(v){
+  let sub = 'channels';
+  const nav = el('div',{class:'tabs'});
+  const body = el('div');
+  async function draw(){
+    nav.replaceChildren(
+      el('button',{class:sub==='channels'?'active':'',onclick:()=>{sub='channels';draw();}},'Kênh & Log'),
+      el('button',{class:sub==='giveaway'?'active':'',onclick:()=>{sub='giveaway';draw();}},'Giveaway'),
+      el('button',{class:sub==='words'?'active':'',onclick:()=>{sub='words';draw();}},'Auto-Reply'),
+      el('button',{class:sub==='welcome'?'active':'',onclick:()=>{sub='welcome';draw();}},'Chào mừng')
+    );
+    if (sub==='channels'){
+      const st = S.guild?.settings || {};
+      const defs = [['legit_channel_id','Kênh Legit'],['ticket_log_channel_id','Kênh Transcript Log'],['order_channel_id','Kênh Bill']];
+      const sels = {};
+      const rows = defs.map(([k,lbl])=>{
+        sels[k] = chanSelect(st[k]);
+        return el('div',{style:'margin-bottom:10px'}, el('label',{},lbl), el('div',{class:'row'},
+          sels[k],
+          el('button',{class:'btn ghost sm fit',type:'button',onclick:async()=>{ if(sels[k].value==='0')return toast('Chọn kênh',true); await api('/guild/'+S.gid+'/test-channel','POST',{channel_id:sels[k].value,label:lbl}); toast('Test OK'); }},'Test')
+        ));
+      });
+      body.replaceChildren(el('div',{class:'card'}, el('h2',{},'Kênh hệ thống'), ...rows,
+        el('button',{class:'btn',type:'button',onclick:async()=>{ const b={}; defs.forEach(([k])=>b[k]=sels[k].value); const j=await api('/guild/'+S.gid+'/settings','POST',b); S.guild.settings=j.settings; toast('Đã lưu'); }},'Lưu')
+      ));
+    } else if (sub==='giveaway'){
+      const res = await api('/giveaway-config'); const c = res.config || {};
+      const ch = chanSelect('0');
+      const pIn = el('input',{type:'text',placeholder:'Nitro 1 tháng'});
+      const dIn = el('input',{type:'text',class:'mono',value:'1h'});
+      const wIn = el('input',{type:'number',class:'mono',value:'1'});
+      body.replaceChildren(el('div',{class:'card'},
+        el('h2',{},'Tạo Giveaway nhanh'),
+        el('label',{},'Kênh'), ch,
+        el('label',{},'Phần thưởng'), pIn,
+        el('div',{class:'grid g2'}, el('div',{},el('label',{},'Thời gian (10m, 1h, 1d)'),dIn), el('div',{},el('label',{},'Số giải'),wIn)),
+        el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
+          if(ch.value==='0'||!pIn.value.trim()) return toast('Nhập đủ kênh & giải',true);
+          await api('/giveaway/start','POST',{guild_id:S.gid,channel_id:ch.value,prize:pIn.value.trim(),duration:dIn.value.trim(),winners_count:parseInt(wIn.value||'1',10)});
+          toast('Đã đăng Giveaway');
+        }},'Đăng Giveaway'))
+      ));
+    } else if (sub==='words'){
+      const r = await api('/words'); const items = r.words || [];
+      const box = el('div');
+      function drawW(){
+        box.replaceChildren(...items.map((it,i)=>{
+          const t=el('input',{type:'text',placeholder:'Từ khóa',value:it.trigger||''}); t.oninput=()=>it.trigger=t.value;
+          const rp=el('input',{type:'text',placeholder:'Trả lời',value:it.response||''}); rp.oninput=()=>it.response=rp.value;
+          return el('div',{class:'row',style:'margin-bottom:6px'}, t, rp, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{items.splice(i,1);drawW();}},'✕'));
+        }));
+      }
+      drawW();
+      body.replaceChildren(el('div',{class:'card'},
+        el('h2',{},'Phản hồi tự động', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{items.push({trigger:'',response:''});drawW();}},'+ Thêm')),
+        box,
+        el('div',{style:'margin-top:10px'}, el('button',{class:'btn',type:'button',onclick:async()=>{ const j=await api('/words','PUT',{words:items}); toast('Đã lưu '+j.count+' mục'); }},'Lưu'))
+      ));
+    } else {
+      const w = S.guild?.welcome || {};
+      const en=el('input',{type:'checkbox'}); en.checked=!!w.enabled;
+      const ch=chanSelect(w.channel_id);
+      const ti=el('input',{type:'text',value:w.title||''});
+      const ms=el('textarea',{}); ms.value=w.message||'';
+      const im=el('input',{type:'text',value:w.image||''});
+      const col=()=>({enabled:en.checked,channel_id:ch.value,title:ti.value,message:ms.value,image:im.value});
+      body.replaceChildren(el('div',{class:'card'},
+        el('h2',{},'Chào mừng ({user} {server} {count})'),
+        el('label',{class:'chk'}, en, 'Bật chào mừng'),
+        el('label',{},'Kênh'), ch,
+        el('label',{},'Tiêu đề'), ti,
+        el('label',{},'Nội dung'), ms,
+        el('label',{},'Ảnh URL'), im,
+        el('div',{class:'row',style:'margin-top:12px'},
+          el('button',{class:'btn',type:'button',onclick:async()=>{ const j=await api('/guild/'+S.gid+'/welcome','PUT',col()); S.guild.welcome=j.welcome; toast('Đã lưu'); }},'Lưu'),
+          el('button',{class:'btn ghost',type:'button',onclick:async()=>{ await api('/guild/'+S.gid+'/welcome','PUT',col()); await api('/guild/'+S.gid+'/welcome/test','POST',{}); toast('Đã gửi thử'); }},'Gửi thử')
+        )
+      ));
+    }
+  }
+  v.replaceChildren(nav, body);
+  draw();
+}
+
+/* ---------- 7. SECURITY HUB ---------- */
+async function pgSecurityHub(v){
+  let sub = 'alts';
+  const nav = el('div',{class:'tabs'});
+  const body = el('div');
+  async function draw(){
+    nav.replaceChildren(
+      el('button',{class:sub==='alts'?'active':'',onclick:()=>{sub='alts';draw();}},'Anti-Alt & IP'),
+      el('button',{class:sub==='wg'?'active':'',onclick:()=>{sub='wg';draw();}},'Từ cấm (Anti-Scan)')
+    );
+    if (sub==='alts'){
+      const d = await api('/guild/'+S.gid+'/alts'); const st = d.settings || {}; const dups = d.duplicate_ips || [];
+      const en=el('input',{type:'checkbox'}); en.checked=!!st.enabled;
+      const chL=chanSelect(st.log_channel_id);
+      const rAlt=roleSelect(st.alt_role_id);
+      const rVer=roleSelect(st.verified_role_id);
+      body.replaceChildren(el('div',{class:'grid split'},
+        el('div',{class:'card'},
+          el('h2',{},'Cài đặt Anti-Alt', el('span',{class:'pill '+(st.enabled?'ok':'bad')}, st.enabled?'ON':'OFF')),
+          el('label',{class:'chk'}, en, 'Bật phát hiện trùng IP'),
+          el('label',{},'Kênh log'), chL,
+          el('label',{},'Alt Role'), rAlt,
+          el('label',{},'Verified Role'), rVer,
+          el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
+            await api('/guild/'+S.gid+'/alt-settings','POST',{enabled:en.checked?1:0,log_channel_id:chL.value,alt_role_id:rAlt.value,verified_role_id:rVer.value});
+            toast('Đã lưu Anti-Alt'); draw();
+          }},'Lưu'))
+        ),
+        el('div',{class:'card'},
+          el('h2',{},'Cụm trùng IP ('+dups.length+')'),
+          dups.length ? dups.map(x=>el('div',{class:'opt'}, el('b',{class:'mono'},x.ip), ' ', el('span',{class:'pill bad'},x.count+' acc'), el('div',{class:'hint mono'},(x.user_ids||[]).join(', ')))) : el('div',{class:'hint'},'Sạch.')
+        )
+      ));
+    } else {
+      const res = await api('/guild/'+S.gid+'/word-guard'); const cfg = res.config || {};
+      const rules = Array.isArray(cfg.rules) ? cfg.rules : [];
+      const en=el('input',{type:'checkbox'}); en.checked=cfg.enabled!==false;
+      const del=el('input',{type:'checkbox'}); del.checked=cfg.delete_message!==false;
+      const mode=el('select',{},el('option',{value:'ephemeral_btn'},'Ephemeral Button'),el('option',{value:'automod'},'Discord AutoMod'),el('option',{value:'dm_only'},'DM Only'),el('option',{value:'channel_public'},'Public'));
+      mode.value=cfg.notify_mode||'ephemeral_btn';
+      const rBox = el('div');
+      function drawR(){
+        rBox.replaceChildren(...rules.map((r,i)=>{
+          const w=el('input',{type:'text',placeholder:'nitro, acc',value:r.word||''}); w.oninput=()=>r.word=w.value;
+          const s=el('input',{type:'text',placeholder:'Từ thay thế',value:r.suggest||''}); s.oninput=()=>r.suggest=s.value;
+          return el('div',{class:'row',style:'margin-bottom:6px'}, w, s, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{rules.splice(i,1);drawR();}},'✕'));
+        }));
+      }
+      drawR();
+      body.replaceChildren(el('div',{class:'card'},
+        el('h2',{},'Lọc từ cấm', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{rules.push({word:'',suggest:'',match_mode:'word'});drawR();}},'+ Thêm')),
+        el('div',{class:'row',style:'margin-bottom:8px'}, el('label',{class:'chk'},en,'Bật'), el('label',{class:'chk'},del,'Xóa tin'), mode),
+        rBox,
+        el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
+          await api('/guild/'+S.gid+'/word-guard','PUT',{...cfg, enabled:en.checked, delete_message:del.checked, notify_mode:mode.value, rules:rules.filter(r=>(r.word||'').trim())});
+          toast('Đã lưu Từ cấm');
+        }},'Lưu'))
+      ));
+    }
+  }
+  v.replaceChildren(nav, body);
+  draw();
+}
+
+/* ---------- 8. HOST & BACKUP ---------- */
+async function pgBackup(v){
+  const d = await api('/backup/status');
+  const st = d.storage || {};
+  const cfg = d.config || {};
+
+  const chkEn = el('input',{type:'checkbox'}); chkEn.checked = cfg.enabled !== false;
+  const chkDm = el('input',{type:'checkbox'}); chkDm.checked = cfg.dm_owner !== false;
+  const inHours = el('input',{type:'number',class:'mono',min:'1',max:'168',value:cfg.interval_hours||24});
+  const chBk = chanSelect(cfg.channel_id||'0', {none:'— Chọn kênh Backup riêng —'});
+
+  const fileIn = el('input',{type:'file',accept:'.zip,.db'});
+
+  v.replaceChildren(
+    el('div',{class:'grid g4',style:'margin-bottom:14px'},
+      el('div',{class:'card'},el('div',{class:'stat'},st.platform||'Host',el('small',{},'Nền tảng'))),
+      el('div',{class:'card'},el('div',{class:'stat'},(st.db_size_kb||0)+' KB',el('small',{},'bot_data.db'))),
+      el('div',{class:'card'},el('div',{class:'stat'},st.is_persistent?'OK':'TEMP',el('small',{},st.is_persistent?'Ổ đĩa vĩnh viễn':'Cảnh báo ổ tạm'))),
+      el('div',{class:'card'},el('div',{class:'stat'},cfg.last_backup_at ? cfg.last_backup_at.slice(5,16) : 'Chưa',el('small',{},'Lần backup cuối')))
+    ),
+    el('div',{class:'grid g2'},
+      el('div',{class:'card'},
+        el('h2',{},'Xuất & Khôi phục dữ liệu (Chuyển host)'),
+        el('div',{class:'hint mono',style:'margin-bottom:10px'}, 'DB: ' + (st.db_path || 'bot_data.db')),
+        el('div',{class:'row',style:'margin-bottom:14px'},
+          el('button',{class:'btn',type:'button',onclick:()=>{ window.location.href = authUrl('/backup/export'); }},'Tải Full Backup (.zip)'),
+          el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+            const r = await api('/backup/discord','POST',{});
+            toast(r.message || 'Đã gửi lên Discord');
+            pgBackup(v);
+          }},'Gửi Backup lên Discord')
+        ),
+        el('label',{},'Khôi phục từ file .zip hoặc bot_data.db'),
+        el('div',{class:'row'},
+          fileIn,
+          el('button',{class:'btn ok fit',type:'button',onclick:async()=>{
+            const f = fileIn.files && fileIn.files[0];
+            if (!f) return toast('Chọn file .zip hoặc .db', true);
+            const fd = new FormData(); fd.append('file', f);
+            const headers = {'X-Dash':'1'}; if (S.key) headers['X-Dash-Key'] = S.key;
+            const r = await fetch(authUrl('/backup/restore'), {method:'POST', headers, body:fd, credentials:'same-origin'});
+            const j = await r.json().catch(()=>({}));
+            if (!r.ok || !j.ok) return toast(j.error||'Lỗi khôi phục', true);
+            toast(j.message || 'Khôi phục thành công');
+            pgBackup(v);
+          }},'Khôi phục')
+        )
+      ),
+      el('div',{class:'card'},
+        el('h2',{},'Auto-Backup định kỳ lên Discord'),
+        el('label',{class:'chk'}, chkEn, 'Tự động gửi .zip backup (chống quên gia hạn host)'),
+        el('label',{class:'chk'}, chkDm, 'Gửi DM Owner nếu chưa chọn kênh'),
+        el('div',{class:'grid g2'},
+          el('div',{}, el('label',{},'Chu kỳ (giờ)'), inHours),
+          el('div',{}, el('label',{},'Kênh Discord riêng'), chBk)
+        ),
+        el('div',{style:'margin-top:12px'},
+          el('button',{class:'btn',type:'button',onclick:async()=>{
+            await api('/backup/config','PUT',{enabled:chkEn.checked, dm_owner:chkDm.checked, interval_hours:parseInt(inHours.value||'24',10)||24, channel_id:chBk.value});
+            toast('Đã lưu lịch Auto-Backup');
+            pgBackup(v);
+          }},'Lưu lịch Backup')
+        )
+      )
+    )
+  );
+}
+
+/* ---------- INIT ---------- */
+async function init(){
+  try { S.me = await api('/me'); }
+  catch(e) { return; }
+  $('#botav').src = S.me.bot.avatar || '';
+  $('#botname').textContent = S.me.bot.name || 'Bot';
+  $('#botping').textContent = (S.me.bot.latency||0) + 'ms';
+  const gs = $('#guildsel');
+  gs.replaceChildren(...(S.me.guilds||[]).map(g=>el('option',{value:g.id}, g.name)));
+  S.gid = S.me.guilds?.[0]?.id || null;
+  if (S.gid) gs.value = S.gid;
+  gs.addEventListener('change', async()=>{ S.gid = gs.value; await loadGuild(); go(S.page); });
+  document.querySelectorAll('aside button').forEach(b=>b.addEventListener('click', ()=>go(b.dataset.p)));
+  await loadGuild();
+  go('overview');
+}
+init();
+</script>
+</body>
+</html>

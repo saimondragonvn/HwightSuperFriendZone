@@ -1,0 +1,122 @@
+[
+  {
+    "id": "nitro_basic",
+    "name": "Discord Nitro Basic (1T)",
+    "category": "Discord",
+    "price": 45000,
+    "price_display": "45k / 1T",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "Custom emoji, sticker, upload 50MB.",
+    "warranty": "1-1 · 30 ngày",
+    "image_url": ""
+  },
+  {
+    "id": "nitro_boost",
+    "name": "Discord Nitro Boost (1T)",
+    "category": "Discord",
+    "price": 115000,
+    "price_display": "115k / 1T",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "2 Boost, stream 4K, upload 500MB.",
+    "warranty": "1-1 · 30 ngày",
+    "image_url": ""
+  },
+  {
+    "id": "boost_x14",
+    "name": "Boost Server x14 (Lv3)",
+    "category": "Discord",
+    "price": 90000,
+    "price_display": "90k / 1T",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "14 Boost lên Level 3 tự động.",
+    "warranty": "Giữ đủ 30 ngày",
+    "image_url": ""
+  },
+  {
+    "id": "gemini_adv",
+    "name": "Gemini Pro + 2TB",
+    "category": "AI & Tools",
+    "price": 45000,
+    "price_display": "45k / 1T",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "Add Family chính chủ, kèm 2TB Drive.",
+    "warranty": "1-1 · 1 tháng",
+    "image_url": ""
+  },
+  {
+    "id": "claude_pro",
+    "name": "Claude Pro / ChatGPT Plus",
+    "category": "AI & Tools",
+    "price": 350000,
+    "price_display": "350k / 1T",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "Acc riêng tư chính hãng.",
+    "warranty": "1-1 · full hạn",
+    "image_url": ""
+  },
+  {
+    "id": "youtube_prem",
+    "name": "YouTube Premium (6T)",
+    "category": "Media",
+    "price": 180000,
+    "price_display": "180k / 6T",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "Nâng chính chủ Gmail, kèm YT Music.",
+    "warranty": "Full 6 tháng",
+    "image_url": ""
+  },
+  {
+    "id": "netflix_4k",
+    "name": "Netflix 4K Ultra HD",
+    "category": "Media",
+    "price": 65000,
+    "price_display": "65k / 1T",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "Profile riêng có PIN, 4K UHD.",
+    "warranty": "1-1 · 30 ngày",
+    "image_url": ""
+  },
+  {
+    "id": "spotify_prem",
+    "name": "Spotify Premium (1N)",
+    "category": "Media",
+    "price": 180000,
+    "price_display": "180k / 1N",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "Nâng chính chủ, giữ nguyên playlist.",
+    "warranty": "Full 1 năm",
+    "image_url": ""
+  },
+  {
+    "id": "canva_pro",
+    "name": "Canva Pro",
+    "category": "Design",
+    "price": 49000,
+    "price_display": "49k",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "Add team qua Email cá nhân.",
+    "warranty": "1 năm",
+    "image_url": ""
+  },
+  {
+    "id": "capcut_pro",
+    "name": "CapCut Pro (1N)",
+    "category": "Design",
+    "price": 190000,
+    "price_display": "190k / 1N",
+    "stock": "Còn hàng",
+    "badge": "",
+    "description": "Full tính năng PC & Mobile.",
+    "warranty": "1-1 · 1 năm",
+    "image_url": ""
+  }
+]
