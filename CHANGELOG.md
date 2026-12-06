@@ -2,6 +2,15 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.3.2] — 2026-12-06 15:24:13
+- **Release**: `v1.3.2 — Them-nhan-phien-ban-ai-engine-version (2026-12-06)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.3.1`)
+- **Summary**: Them nhan phien ban AI_ENGINE_VERSION v1.3.2-gemini3 vao /currentmodel, startup log va Web Dashboard de xac minh ban va tren host
+- **Diff Stat**: `2 files changed, 7 insertions(+), 4 deletions(-)`
+- **Key Files**:
+- ~ `cogs/ai_chatbot.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+
 ## [v1.3.1] — 2026-12-06 14:59:59
 - **Release**: `v1.3.1 — Sua-loi-http-404-gemini-2-5 (2026-12-06)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.3.0`)

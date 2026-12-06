@@ -1497,13 +1497,13 @@ def _ai_cog(bot: commands.Bot):
 async def h_ai_keys_get(request: web.Request):
     bot = _bot(request)
     cog = _ai_cog(bot)
-    from cogs.ai_chatbot import load_ai_runtime_config
+    from cogs.ai_chatbot import load_ai_runtime_config, AI_ENGINE_VERSION
     runtime = load_ai_runtime_config()
     if not cog:
         return web.json_response({
             "ok": True, "loaded": False, "total_keys": 0, "active": 0, "cooldown": 0, "dead": 0,
             "total_requests": 0, "total_success": 0, "keys": [], "default_model": "gemini-3.5-flash-lite",
-            "region_blocked": False, "runtime": runtime,
+            "engine_version": AI_ENGINE_VERSION, "region_blocked": False, "runtime": runtime,
         })
     st = cog.key_pool.get_stats()
     keys_out = [
@@ -1527,6 +1527,7 @@ async def h_ai_keys_get(request: web.Request):
         "total_requests": st["total_requests"],
         "total_success": st["total_success"],
         "default_model": getattr(cog.ai_service, "default_model", "gemini-3.5-flash-lite"),
+        "engine_version": AI_ENGINE_VERSION,
         "region_blocked": bool(getattr(cog.ai_service, "region_blocked", False)),
         "keys": keys_out,
         "runtime": runtime,

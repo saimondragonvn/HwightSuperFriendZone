@@ -69,6 +69,7 @@ CHANNEL_MODELS_FILE = os.path.join(DATA_DIR, "channel_models.json")
 KEYS_FILE = os.path.join(BASE_DIR, "config", "gemini_keys.txt")
 AI_CONFIG_FILE = os.path.join(BASE_DIR, "config", "ai_config.json")
 
+AI_ENGINE_VERSION = "v1.3.2-gemini3"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
@@ -1472,6 +1473,7 @@ class AIChatbot(commands.Cog, name="AI Chatbot"):
             description=(
                 f"┃ ➡️ **Model đang dùng:** `{cur}`\n"
                 f"┃ ➡️ **Model mặc định hệ thống:** `{self.ai_service.default_model}`\n"
+                f"┃ ➡️ **Phiên bản AI Engine:** `{AI_ENGINE_VERSION}`\n"
                 f"┃ ➡️ **Độ trễ Discord WebSocket:** `{int(self.bot.latency * 1000)}ms`\n"
                 f"┃ ➡️ **Key Pool:** `{stats['active']}/{stats['total_keys']} keys hoạt động`"
             ),
@@ -1482,7 +1484,7 @@ class AIChatbot(commands.Cog, name="AI Chatbot"):
     @commands.command(name="currentmodel")
     async def prefix_currentmodel(self, ctx: commands.Context):
         cur = self.storage.get_channel_model(ctx.channel.id, self.ai_service.default_model)
-        await ctx.reply(f"🤖 Model hiện tại của kênh {ctx.channel.mention}: `{cur}`")
+        await ctx.reply(f"🤖 Model hiện tại của kênh {ctx.channel.mention}: `{cur}` • Engine: `{AI_ENGINE_VERSION}`")
 
     @app_commands.command(name="syncmodels", description="Quét và cập nhật lại danh sách model mới nhất từ Google API")
     @app_commands.default_permissions(manage_channels=True)
@@ -1752,4 +1754,4 @@ async def setup(bot: commands.Bot):
     """Đăng ký Cog AIChatbot vào Discord Bot."""
     cog = AIChatbot(bot)
     await bot.add_cog(cog)
-    print("📦 [EXTENSION] Đã tải thành công Module: cogs.ai_chatbot (Gemini Multi-Key Pool & Chatbot AI)")
+    print(f"📦 [EXTENSION] Đã tải thành công Module: cogs.ai_chatbot [{AI_ENGINE_VERSION}] (Gemini Multi-Key Pool & Chatbot AI)")
