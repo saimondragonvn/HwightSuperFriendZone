@@ -494,15 +494,21 @@ def save_panel_config(cfg: Dict[str, Any]) -> bool:
 # III. GIAO DIỆN UI EMBED & NÚT BẤM (INTERACTIVE VIEWS)
 # =============================================================================
 def _resolve_server_emojis(guild: Optional[discord.Guild], text: str) -> str:
-    """Chuyển đổi :ten_emoji: trong chuỗi sang Emoji riêng của Server."""
-    if not guild or not text or not guild.emojis:
-        return text or ""
-    emoji_map = {e.name.lower(): str(e) for e in guild.emojis}
-    return re.sub(
-        r"(?<!<a)(?<!<):([a-zA-Z0-9_]{2,32}):(?!\d+>)",
-        lambda m: emoji_map.get(m.group(1).lower(), m.group(0)),
-        text,
-    )
+    """Chuyển đổi :ten_emoji: và tự nâng <:ten:id> động sang <a:ten:id> (hỗ trợ cả App Emojis & đa server)."""
+    if not text:
+        return ""
+    try:
+        from bot import resolve_guild_emojis_in_text
+        return resolve_guild_emojis_in_text(guild, text)
+    except Exception:
+        if not guild or not guild.emojis:
+            return text or ""
+        emoji_map = {e.name.lower(): str(e) for e in guild.emojis}
+        return re.sub(
+            r"(?<!<a)(?<!<):([a-zA-Z0-9_~-]{1,32}):(?!\d+>)",
+            lambda m: emoji_map.get(m.group(1).lower(), m.group(0)),
+            text,
+        )
 
 
 def _get_server_emojis_cycle(guild: Optional[discord.Guild]) -> List[str]:
@@ -541,7 +547,7 @@ def build_store_panel_embed(guild: Optional[discord.Guild] = None, category_filt
 
     if category_filter:
         cat_display = list(categories.keys())[0] if categories else category_filter
-        title = cat_display
+        title = _resolve_server_emojis(guild, cat_display)
         desc = None
     else:
         raw_title = (panel_cfg.get("title") or "Store").strip()
@@ -558,12 +564,14 @@ def build_store_panel_embed(guild: Optional[discord.Guild] = None, category_filt
     for cat_name, items in list(categories.items())[:6]:
         item_lines = []
         for it in items[:8]:
+            p_emoji = _resolve_server_emojis(guild, str(it.get("emoji") or "").strip())
             p_name = _resolve_server_emojis(guild, it.get("name", "Item"))
-            item_lines.append(f"{p_name} — `{it.get('price_display', str(it.get('price')) + 'đ')}`")
+            full_name = f"{p_emoji} {p_name}".strip() if p_emoji else p_name
+            item_lines.append(f"{full_name} — `{it.get('price_display', str(it.get('price')) + 'đ')}`")
         if len(items) > 8:
             item_lines.append(f"+{len(items) - 8} mục khác")
         embed.add_field(
-            name=cat_name,
+            name=_resolve_server_emojis(guild, cat_name)[:256],
             value="\n".join(item_lines) if item_lines else "-",
             inline=False,
         )
@@ -593,8 +601,8 @@ def build_store_panel_embed(guild: Optional[discord.Guild] = None, category_filt
 
 
 class ProductSelectMenu(ui.Select):
-    """Dropdown Menu cho phép khách chọn xem từng sản phẩm (Hỗ trợ lọc theo danh mục)."""
-    def __init__(self, category_filter: Optional[str] = None):
+    """Dropdown Menu cho phép khách chọn xem từng sản phẩm (Hỗ trợ Custom Emoji động & lọc theo danh mục)."""
+    def __init__(self, category_filter: Optional[str] = None, guild: Optional[discord.Guild] = None):
         all_products = load_products()
         if category_filter:
             clean_filter = category_filter.strip().lower()
@@ -609,28 +617,50 @@ class ProductSelectMenu(ui.Select):
         else:
             products = all_products
 
+        parse_emj_fn = None
+        try:
+            from bot import parse_discord_emoji
+            parse_emj_fn = parse_discord_emoji
+        except Exception:
+            parse_emj_fn = None
+
         products = products[:25]  # Discord giới hạn tối đa 25 options
         options = []
         for p in products:
-            p_name = p.get("name", "Sản phẩm")
+            p_name = str(p.get("name") or "Sản phẩm").strip()
             p_price = p.get("price_display", str(p.get("price", 0)) + "đ")
-            badge = p.get("badge", "")
-            desc_text = f"Giá: {p_price} | {p.get('stock', 'Có sẵn')}"
-            if len(desc_text) > 100:
-                desc_text = desc_text[:97] + "..."
 
-            # Lấy emoji đầu tiên nếu có
             emoji = None
-            first_char = p_name.split()[0] if p_name else ""
-            if any(ord(c) > 127 for c in first_char):
-                emoji = first_char
-                label_text = p_name[len(first_char):].strip()
-            else:
-                label_text = p_name
+            label_text = p_name
+
+            # 1. Ưu tiên trường emoji riêng nếu có
+            raw_field_emj = str(p.get("emoji") or "").strip()
+            if raw_field_emj and parse_emj_fn:
+                emoji = parse_emj_fn(raw_field_emj, guild)
+
+            # 2. Tách Custom Emoji (<a:ten:id>, <:ten:id>, :ten:) hoặc Unicode ở đầu tên sản phẩm
+            m_lead_custom = re.match(r"^(<a?:[A-Za-z0-9_~-]{1,32}:\d{15,25}>|:[A-Za-z0-9_~-]{1,32}:)\s*", p_name)
+            if m_lead_custom:
+                tok = m_lead_custom.group(1)
+                if emoji is None and parse_emj_fn:
+                    emoji = parse_emj_fn(tok, guild)
+                stripped = p_name[m_lead_custom.end():].strip()
+                if stripped:
+                    label_text = stripped
+            elif emoji is None:
+                first_char = p_name.split()[0] if p_name else ""
+                if first_char and any(ord(c) > 127 for c in first_char) and len(first_char) <= 8:
+                    emoji = first_char
+                    stripped = p_name[len(first_char):].strip()
+                    if stripped:
+                        label_text = stripped
+
+            # Dọn mọi thẻ <a?:ten:id> còn sót trong label dropdown (Discord không render thẻ emoji trong text label)
+            label_clean = re.sub(r"<a?:[A-Za-z0-9_~-]{1,32}:\d{15,25}>\s*", "", label_text).strip() or p_name
 
             options.append(
                 discord.SelectOption(
-                    label=label_text[:100],
+                    label=label_clean[:100],
                     value=p.get("id", "item"),
                     description=f"{p_price} · {p.get('stock', 'Còn hàng')}"[:100],
                     emoji=emoji if emoji else None,
@@ -669,8 +699,8 @@ class ProductSelectMenu(ui.Select):
             desc_lines.append(f"BH: {product['warranty']}")
 
         embed = discord.Embed(
-            title=product["name"],
-            description="\n".join(desc_lines),
+            title=_resolve_server_emojis(interaction.guild, product["name"])[:256],
+            description=_resolve_server_emojis(interaction.guild, "\n".join(desc_lines))[:4096],
             color=COLOR_DARK,
         )
         if product.get("image_url"):
@@ -685,7 +715,7 @@ class ProductPanelMainView(ui.View):
     def __init__(self, category_filter: Optional[str] = None, guild: Optional[discord.Guild] = None):
         super().__init__(timeout=None)
         self.category_filter = category_filter
-        self.add_item(ProductSelectMenu(category_filter=category_filter))
+        self.add_item(ProductSelectMenu(category_filter=category_filter, guild=guild))
         try:
             from bot import load_menus_ui_config, parse_discord_emoji
             spb = load_menus_ui_config().get("store_panel_buttons", {})

@@ -16,7 +16,7 @@ import re
 import json
 import time
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import discord
 from discord.ext import commands
@@ -59,6 +59,7 @@ def load_store() -> Dict[str, Any]:
     if not isinstance(data, dict):
         data = {}
     data.setdefault("words", {})
+    data.setdefault("word_rules", {})
     data.setdefault("notes", {})
     data.setdefault("welcome", {})
     return data
@@ -92,21 +93,162 @@ def set_welcome(guild_id: int, cfg: Dict[str, Any]) -> Dict[str, Any]:
     return clean
 
 
+VALID_WORD_MODES = ("all", "exclude", "only")
+
+
+def _clean_id_list(raw: Any, limit: int = 50) -> List[str]:
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        parts = re.split(r"[\s,;]+", raw)
+    elif isinstance(raw, (list, tuple, set)):
+        parts = list(raw)
+    else:
+        return []
+    out: List[str] = []
+    seen: Set[str] = set()
+    for p in parts:
+        digits = re.sub(r"\D+", "", str(p or ""))
+        if digits and digits not in seen:
+            seen.add(digits)
+            out.append(digits)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def normalize_word_rule(raw: Any) -> Dict[str, Any]:
+    """Chuẩn hóa luật lọc Role/User cho 1 từ khóa phản hồi tự động."""
+    if not isinstance(raw, dict):
+        return {"mode": "all", "role_ids": [], "user_ids": [], "except_user_ids": []}
+    mode = str(raw.get("mode") or "all").strip().lower()
+    if mode not in VALID_WORD_MODES:
+        mode = "all"
+    role_ids = _clean_id_list(raw.get("role_ids"))
+    user_ids = _clean_id_list(raw.get("user_ids"))
+    except_user_ids = _clean_id_list(raw.get("except_user_ids"))
+    if mode != "all" and not role_ids and not user_ids:
+        mode = "all"
+    return {
+        "mode": mode,
+        "role_ids": role_ids,
+        "user_ids": user_ids,
+        "except_user_ids": except_user_ids,
+    }
+
+
+def is_word_rule_applicable(
+    member: Any,
+    rule: Optional[Dict[str, Any]],
+    member_role_ids: Optional[Set[str]] = None,
+) -> bool:
+    """
+    Kiểm tra 1 từ khóa phản hồi tự động có áp dụng cho người gửi này không:
+    - mode == 'all'     : áp dụng cho mọi người.
+    - mode == 'exclude' : KHÔNG áp dụng cho các Role / Người chơi trong role_ids, user_ids.
+    - mode == 'only'    : CHỈ áp dụng cho các Role / Người chơi trong role_ids, user_ids
+                          (vẫn bỏ qua nếu người chơi nằm trong except_user_ids).
+    """
+    norm = normalize_word_rule(rule)
+    mode = norm["mode"]
+    if mode == "all":
+        return True
+
+    uid_str = str(getattr(member, "id", "") or "")
+    if member_role_ids is not None:
+        rset = {str(x) for x in member_role_ids}
+    else:
+        rset = {str(r.id) for r in getattr(member, "roles", [])}
+
+    rule_roles = set(norm["role_ids"])
+    rule_users = set(norm["user_ids"])
+    except_users = set(norm["except_user_ids"])
+
+    if mode == "exclude":
+        if uid_str and uid_str in rule_users:
+            return False
+        if rule_roles and (rset & rule_roles):
+            return False
+        return True
+
+    # mode == "only"
+    if uid_str and uid_str in except_users:
+        return False
+    if uid_str and uid_str in rule_users:
+        return True
+    if rule_roles and (rset & rule_roles):
+        return True
+    return False
+
+
 def get_words() -> Dict[str, str]:
     return dict(load_store()["words"])
 
 
+def get_word_entries() -> List[Dict[str, Any]]:
+    """Trả về danh sách đầy đủ từ khóa + phản hồi + luật lọc Role/User cho Dashboard."""
+    store = load_store()
+    words = store.get("words") or {}
+    rules = store.get("word_rules") or {}
+    out: List[Dict[str, Any]] = []
+    for trig, resp in words.items():
+        r = normalize_word_rule(rules.get(trig))
+        out.append({
+            "trigger": trig,
+            "response": resp,
+            "mode": r["mode"],
+            "role_ids": r["role_ids"],
+            "user_ids": r["user_ids"],
+            "except_user_ids": r["except_user_ids"],
+        })
+    return out
+
+
 def set_words(words: Dict[str, str]) -> Dict[str, str]:
     store = load_store()
+    old_rules = store.get("word_rules") or {}
     clean: Dict[str, str] = {}
+    new_rules: Dict[str, Any] = {}
     for trig, resp in words.items():
         t = str(trig or "").strip().lower()[:100]
         r = str(resp or "").strip()[:1900]
         if t and r:
             clean[t] = r
+            if t in old_rules:
+                nr = normalize_word_rule(old_rules[t])
+                if nr["mode"] != "all":
+                    new_rules[t] = nr
     store["words"] = clean
+    store["word_rules"] = new_rules
     save_store(store)
     return clean
+
+
+def set_word_entries(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Lưu đồng bộ danh sách từ khóa + luật lọc Role/User từ Web Dashboard."""
+    store = load_store()
+    clean_words: Dict[str, str] = {}
+    clean_rules: Dict[str, Any] = {}
+    for it in (items or []):
+        if not isinstance(it, dict):
+            continue
+        t = str(it.get("trigger") or "").strip().lower()[:100]
+        r = str(it.get("response") or "").strip()[:1900]
+        if not t or not r:
+            continue
+        clean_words[t] = r
+        rule = normalize_word_rule({
+            "mode": it.get("mode", "all"),
+            "role_ids": it.get("role_ids") or [],
+            "user_ids": it.get("user_ids") or [],
+            "except_user_ids": it.get("except_user_ids") or [],
+        })
+        if rule["mode"] != "all":
+            clean_rules[t] = rule
+    store["words"] = clean_words
+    store["word_rules"] = clean_rules
+    save_store(store)
+    return get_word_entries()
 
 
 # =============================================================================
@@ -178,7 +320,9 @@ def match_auto_reply(content: str, words: Dict[str, str]) -> Optional[Tuple[str,
     """
     if not content or not words:
         return None
-    text_norm = re.sub(r"\s+", " ", content.strip().lower())
+    # Chuẩn hóa mention dạng <@!ID> -> <@ID> để khớp chuẩn trigger tag người dùng
+    text_norm = re.sub(r"<@!(\d+)>", r"<@\1>", content.strip().lower())
+    text_norm = re.sub(r"\s+", " ", text_norm)
     if not text_norm:
         return None
 
@@ -240,8 +384,18 @@ class MKExtras(commands.Cog):
         content = message.content.strip()
         if not content or content.startswith((".", ">")) or len(content) > 1500:
             return
-        words = load_store()["words"]
+        store = load_store()
+        words = store.get("words") or {}
         if not words:
+            return
+        word_rules = store.get("word_rules") or {}
+        # Lọc các từ khóa hợp lệ theo Role / User của người gửi trước khi khớp câu
+        applicable_words = {
+            trig: resp
+            for trig, resp in words.items()
+            if is_word_rule_applicable(message.author, word_rules.get(trig))
+        }
+        if not applicable_words:
             return
         # Không tự rep nếu tin nhắn đó sắp bị WordGuard xóa (với người không phải Owner)
         try:
@@ -254,7 +408,7 @@ class MKExtras(commands.Cog):
                             return
         except Exception:
             pass
-        matched = match_auto_reply(content, words)
+        matched = match_auto_reply(content, applicable_words)
         if not matched:
             return
         matched_trig, resp = matched
@@ -305,9 +459,65 @@ class MKExtras(commands.Cog):
         store = load_store()
         if trig in store["words"]:
             del store["words"][trig]
+            store.get("word_rules", {}).pop(trig, None)
             save_store(store)
             return await ctx.reply(f"✅ Đã xóa từ khóa `{trig}`.")
         await ctx.reply(f"❌ Không thấy từ khóa `{trig}`.")
+
+    @commands.command(name="wordfilter", aliases=["wordrule", "loctu"])
+    async def cmd_wordfilter(self, ctx: commands.Context, *, raw: str = ""):
+        """
+        Cài phạm vi Role/Người chơi cho 1 từ khóa phản hồi tự động:
+          .wordfilter <từ_khóa> | exclude | @Role @User
+          .wordfilter <từ_khóa> | only | @Role @User
+          .wordfilter <từ_khóa> | all
+        """
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        parts = [p.strip() for p in (raw or "").split("|")]
+        if len(parts) < 2 or not parts[0]:
+            return await ctx.reply(
+                "📌 **Cú pháp lọc Role/User cho từ khóa Auto-Reply:**\n"
+                "• `.wordfilter gay | exclude | @Admin @User` *(KHÔNG áp dụng cho Role/Người này)*\n"
+                "• `.wordfilter vip | only | @VIP @User` *(CHỈ áp dụng cho Role/Người này)*\n"
+                "• `.wordfilter gay | all` *(Mở lại cho mọi người)*"
+            )
+        trig = parts[0].lower()
+        mode = parts[1].lower()
+        if mode in ("boqua", "bo", "skip", "tru"):
+            mode = "exclude"
+        elif mode in ("chi", "onlyrole", "chirole"):
+            mode = "only"
+        elif mode in ("tatca", "moinguoi", "reset", "clear"):
+            mode = "all"
+        if mode not in VALID_WORD_MODES:
+            return await ctx.reply("❌ Chế độ hợp lệ: `all`, `exclude` (không áp dụng), `only` (chỉ áp dụng).")
+
+        store = load_store()
+        if trig not in store["words"]:
+            return await ctx.reply(f"❌ Không tìm thấy từ khóa `{trig}` trong danh sách Auto-Reply.")
+
+        target_str = parts[2] if len(parts) >= 3 else ""
+        role_ids = [str(r.id) for r in ctx.message.role_mentions]
+        user_ids = [str(u.id) for u in ctx.message.mentions]
+        # Cho phép gõ trực tiếp ID thuần nếu không tag
+        for tok in re.split(r"[\s,;]+", target_str):
+            if tok.isdigit() and len(tok) >= 15:
+                if ctx.guild.get_role(int(tok)) and tok not in role_ids:
+                    role_ids.append(tok)
+                elif tok not in user_ids:
+                    user_ids.append(tok)
+
+        rule = normalize_word_rule({"mode": mode, "role_ids": role_ids, "user_ids": user_ids})
+        if rule["mode"] == "all":
+            store.get("word_rules", {}).pop(trig, None)
+            save_store(store)
+            return await ctx.reply(f"✅ Từ khóa **`{trig}`** đã mở áp dụng cho **mọi người**.")
+        store.setdefault("word_rules", {})[trig] = rule
+        save_store(store)
+        mode_lbl = "KHÔNG áp dụng cho" if rule["mode"] == "exclude" else "CHỈ áp dụng cho"
+        tags = [f"<@&{rid}>" for rid in rule["role_ids"]] + [f"<@{uid}>" for uid in rule["user_ids"]]
+        await ctx.reply(f"✅ Đã lưu luật cho **`{trig}`**: {mode_lbl} {', '.join(tags)}.")
 
     @commands.command(name="words")
     async def cmd_words(self, ctx: commands.Context):

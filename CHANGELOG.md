@@ -2,6 +2,25 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.6.0] — 2026-12-14 21:13:04
+- **Release**: `v1.6.0 — Bo-tinh-nang-ai-sua-loi-icon (2026-12-14)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.5.0`)
+- **Summary**: Bo tinh nang AI, sua loi icon emoji dong tren cac panel & them bo loc Role/User cho tung tu khoa Auto-Reply
+- **Diff Stat**: `12 files changed, 764 insertions(+), 2672 deletions(-)`
+- **Key Files**:
+- ~ `.env.example` (modified)
+- ~ `bot.py` (modified)
+- ~ `cogs/mk_extras.py` (modified)
+- ~ `cogs/product_panel.py` (modified)
+- ~ `cogs/server_fund.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `make_zip.ps1` (modified)
+- ~ `mcp_host_bridge.py` (modified)
+- ~ `web/dashboard.html` (modified)
+- - `cloudflare_gemini_proxy.js` (deleted)
+- - `cogs/ai_chatbot.py` (deleted)
+- - `data/channel_models.json` (deleted)
+
 ## [v1.5.0] — 2026-12-14 20:26:10
 - **Release**: `v1.5.0 — Them-role-donate-co-thoi-han-30 (2026-12-14)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.4.0`)

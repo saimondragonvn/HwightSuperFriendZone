@@ -143,7 +143,7 @@ def sanitize_menu(name: str, raw: Dict[str, Any], old: Optional[dict] = None) ->
             continue
         options.append({
             "label": label,
-            "emoji": _clip(o.get("emoji"), 80),
+            "emoji": _normalize_emoji_str(o.get("emoji")),
             "description": _clip(o.get("description"), 100),
             "content": str(o.get("content") or "")[:4000],
             "image": str(o.get("image") or "").strip()[:4000],
@@ -157,7 +157,7 @@ def sanitize_menu(name: str, raw: Dict[str, Any], old: Optional[dict] = None) ->
             continue
         buttons.append({
             "label": label,
-            "emoji": _clip(b.get("emoji"), 80),
+            "emoji": _normalize_emoji_str(b.get("emoji")),
             "style": _clip(b.get("style") or "secondary", 20),
             "action": _clip(b.get("action") or "msg", 20),
             "url": str(b.get("url") or "").strip()[:4000],
@@ -189,6 +189,17 @@ def sanitize_menu(name: str, raw: Dict[str, Any], old: Optional[dict] = None) ->
 # =============================================================================
 # II. EMOJI & EMBED
 # =============================================================================
+def _normalize_emoji_str(raw: str, guild: Optional[discord.Guild] = None) -> str:
+    s = _clip(raw, 80)
+    if not s:
+        return ""
+    try:
+        from bot import normalize_emoji_code
+        return normalize_emoji_code(s, guild)[:80]
+    except Exception:
+        return s
+
+
 def parse_emoji(raw: str, guild: Optional[discord.Guild] = None):
     try:
         from bot import parse_discord_emoji
@@ -200,15 +211,27 @@ def parse_emoji(raw: str, guild: Optional[discord.Guild] = None):
     raw = (raw or "").strip()
     if not raw or raw.lower() in ("none", "null"):
         return None
-    m = re.match(r"^<(a?):([A-Za-z0-9_]{2,32}):(\d{15,25})>$", raw)
+    m = re.match(r"^<(a?):([A-Za-z0-9_~-]{1,32}):(\d{15,25})>$", raw)
     if m:
-        return discord.PartialEmoji(name=m.group(2), id=int(m.group(3)), animated=bool(m.group(1)))
-    m = re.match(r"^:([A-Za-z0-9_]{2,32}):$", raw)
+        eid = int(m.group(3))
+        is_anim = bool(m.group(1))
+        name = m.group(2)
+        if guild and getattr(guild, "emojis", None):
+            for e in guild.emojis:
+                if e.id == eid:
+                    is_anim = is_anim or bool(e.animated)
+                    name = e.name
+                    break
+        return discord.PartialEmoji(name=name, id=eid, animated=is_anim)
+    m = re.match(r"^:([A-Za-z0-9_~-]{1,32}):$", raw)
     if m and guild:
+        best = None
         for e in guild.emojis:
             if e.name.lower() == m.group(1).lower():
-                return discord.PartialEmoji(name=e.name, id=e.id, animated=e.animated)
-        return None
+                if e.animated:
+                    return discord.PartialEmoji(name=e.name, id=e.id, animated=True)
+                best = best or discord.PartialEmoji(name=e.name, id=e.id, animated=False)
+        return best
     if any(ord(c) > 127 for c in raw):
         return raw[:8]
     return None
@@ -510,6 +533,14 @@ async def send_menu(bot: commands.Bot, name: str, guild_id: int, channel_id: int
     if not channel:
         raise ValueError("Không tìm thấy kênh")
 
+    if not getattr(bot, "_app_emojis_cache", None):
+        ref_fn = _helpers(bot).get("refresh_app_emojis_cache")
+        if ref_fn:
+            try:
+                await ref_fn(bot)
+            except Exception:
+                pass
+
     is_v2 = menu.get("layout_mode") == "container_v2"
     view = build_runtime_menu_view(name, menu, guild)
     embed = None if is_v2 else build_menu_embed(menu, guild)
@@ -530,7 +561,7 @@ async def send_menu(bot: commands.Bot, name: str, guild_id: int, channel_id: int
         else:
             message = await channel.send(embed=embed, view=view)
 
-    bot.add_view(build_runtime_menu_view(name, menu, None))
+    bot.add_view(build_runtime_menu_view(name, menu, guild))
     menu["last_guild_id"] = str(guild.id)
     menu["last_channel_id"] = str(channel.id)
     menu["last_message_id"] = str(message.id)
@@ -867,14 +898,17 @@ def _serialize_emoji(e, guild_label: str = "") -> dict:
     eid = str(getattr(e, "id", ""))
     name = str(getattr(e, "name", "") or "emoji")
     code = f"<{'a' if anim else ''}:{name}:{eid}>"
+    # Dùng URL sạch .gif/.png (tránh lỗi discord.py 2.7 trả .webp?animated=true rồi frontend nối ?size=48 làm đứng hình!)
     ext = "gif" if anim else "png"
-    url = str(getattr(e, "url", "") or f"https://cdn.discordapp.com/emojis/{eid}.{ext}")
+    url = f"https://cdn.discordapp.com/emojis/{eid}.{ext}"
+    webp_url = f"https://cdn.discordapp.com/emojis/{eid}.webp?animated=true" if anim else url
     return {
         "id": eid,
         "name": name,
         "animated": anim,
         "code": code,
         "url": url,
+        "webp_url": webp_url,
         "guild": guild_label,
     }
 
@@ -912,6 +946,11 @@ async def _collect_full_emojis(bot: commands.Bot, g: discord.Guild, force_refres
     if bot and hasattr(bot, "fetch_application_emojis"):
         try:
             app_emjs = await bot.fetch_application_emojis()
+            if app_emjs is not None:
+                try:
+                    setattr(bot, "_app_emojis_cache", list(app_emjs))
+                except Exception:
+                    pass
             for e in (app_emjs or []):
                 eid = str(getattr(e, "id", ""))
                 if not eid or eid in seen_ids:
@@ -1274,7 +1313,11 @@ async def h_donate_save(request: web.Request):
 
     ui_in = body.get("ui") or {}
     if isinstance(ui_in, dict) and ui_in:
-        sf.save_donate_ui_config(ui_in)
+        ui_clean = dict(ui_in)
+        for ek in ("title_emoji", "btn_emoji", "menu_top_emoji", "menu_history_emoji", "menu_me_emoji", "log_emoji"):
+            if ek in ui_clean and ui_clean[ek]:
+                ui_clean[ek] = _normalize_emoji_str(ui_clean[ek], g)
+        sf.save_donate_ui_config(ui_clean)
 
     board_updated = False
     fund_cog = bot.get_cog("ServerFund")
@@ -1582,145 +1625,6 @@ async def h_products_put(request: web.Request):
     return web.json_response({"ok": True, "products": clean})
 
 
-# ---------- AI & GEMINI MULTI-KEY POOL API ----------
-def _ai_cog(bot: commands.Bot):
-    return bot.get_cog("AI Chatbot") or bot.get_cog("AIChatbot")
-
-
-async def h_ai_keys_get(request: web.Request):
-    bot = _bot(request)
-    cog = _ai_cog(bot)
-    from cogs.ai_chatbot import load_ai_runtime_config, AI_ENGINE_VERSION
-    raw_rt = load_ai_runtime_config()
-    # Che bớt API key của provider dự phòng khi trả ra Web UI (chỉ hiện trạng thái đã cấu hình)
-    runtime = dict(raw_rt)
-    for sk in ("openrouter_api_key", "groq_api_key", "custom_ai_api_key"):
-        val = runtime.get(sk, "")
-        runtime[f"{sk}_set"] = bool(val)
-        runtime[sk] = mask_secret(val) if val else ""
-    if not cog:
-        return web.json_response({
-            "ok": True, "loaded": False, "total_keys": 0, "active": 0, "cooldown": 0, "dead": 0,
-            "total_requests": 0, "total_success": 0, "keys": [], "default_model": "gemini-3.5-flash-lite",
-            "engine_version": AI_ENGINE_VERSION, "region_blocked": False,
-            "last_provider": "none", "last_error_summary": "", "runtime": runtime,
-        })
-    st = cog.key_pool.get_stats()
-    keys_out = [
-        {
-            "masked": k.masked_key,
-            "status": "active" if k.is_available() else k.status,
-            "requests": k.total_requests,
-            "success": k.success_count,
-            "errors": k.error_count,
-            "last_error": (k.last_error or "")[:120],
-        }
-        for k in st["keys"]
-    ]
-    return web.json_response({
-        "ok": True,
-        "loaded": True,
-        "total_keys": st["total_keys"],
-        "active": st["active"],
-        "cooldown": st["cooldown"],
-        "dead": st["dead"],
-        "total_requests": st["total_requests"],
-        "total_success": st["total_success"],
-        "default_model": getattr(cog.ai_service, "default_model", "gemini-3.5-flash-lite"),
-        "engine_version": AI_ENGINE_VERSION,
-        "region_blocked": bool(getattr(cog.ai_service, "region_blocked", False)),
-        "last_provider": str(getattr(cog.ai_service, "last_provider", "gemini")),
-        "last_error_summary": str(getattr(cog.ai_service, "last_error_summary", ""))[:180],
-        "keys": keys_out,
-        "runtime": runtime,
-    })
-
-
-async def h_ai_keys_post(request: web.Request):
-    bot = _bot(request)
-    cog = _ai_cog(bot)
-    from cogs.ai_chatbot import KEYS_FILE
-    try:
-        body = await request.json()
-    except Exception:
-        return _err("Dữ liệu không hợp lệ")
-
-    raw_text = str(body.get("keys_text") or "")
-    mode = str(body.get("mode") or "append").lower()
-    new_keys = [
-        part.strip()
-        for part in re.split(r"[\r\n,;]+", raw_text)
-        if part.strip() and not part.strip().startswith("#")
-    ]
-
-    if mode != "reset":
-        if not new_keys and mode == "append":
-            return _err("Chưa nhập key nào")
-        existing: List[str] = []
-        if mode == "append" and os.path.exists(KEYS_FILE):
-            with open(KEYS_FILE, "r", encoding="utf-8") as f:
-                existing = [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
-        merged: List[str] = []
-        seen = set()
-        for k in existing + new_keys:
-            if k not in seen:
-                seen.add(k)
-                merged.append(k)
-        os.makedirs(os.path.dirname(KEYS_FILE), exist_ok=True)
-        with open(KEYS_FILE, "w", encoding="utf-8") as f:
-            f.write("# Danh sach Google Gemini API Keys (1 key / dong, tu dong xoay vong Round-Robin)\n")
-            for k in merged:
-                f.write(k + "\n")
-
-    total = 0
-    if cog:
-        total = cog.key_pool.reload_keys()
-        cog.key_pool.reset_all_keys()
-    return web.json_response({"ok": True, "total_keys": total})
-
-
-async def h_ai_config_post(request: web.Request):
-    bot = _bot(request)
-    cog = _ai_cog(bot)
-    from cogs.ai_chatbot import save_ai_runtime_config
-    try:
-        body = await request.json()
-    except Exception:
-        return _err("Dữ liệu không hợp lệ")
-    # Không ghi đè key dự phòng bằng chuỗi đã mask (chứa ••••)
-    cleaned = dict(body)
-    for sk in ("openrouter_api_key", "groq_api_key", "custom_ai_api_key"):
-        if sk in cleaned and "••••" in str(cleaned.get(sk) or ""):
-            cleaned.pop(sk, None)
-    saved = save_ai_runtime_config(cleaned)
-    models_cnt = 0
-    if cog:
-        cog.key_pool.reset_all_keys()
-        models = await cog.ai_service.sync_gemini_models()
-        models_cnt = len(models)
-    safe_rt = dict(saved)
-    for sk in ("openrouter_api_key", "groq_api_key", "custom_ai_api_key"):
-        if safe_rt.get(sk):
-            safe_rt[sk] = mask_secret(safe_rt[sk])
-    return web.json_response({"ok": True, "runtime": safe_rt, "models_synced": models_cnt})
-
-
-async def h_ai_test(request: web.Request):
-    bot = _bot(request)
-    cog = _ai_cog(bot)
-    if not cog:
-        return _err("Module AI chưa nạp")
-    try:
-        res = await cog.ai_service.generate_response(
-            model_name=cog.ai_service.default_model,
-            prompt="Trả lời đúng 1 từ: OK",
-            system_instruction="Chỉ trả lời OK.",
-        )
-        return web.json_response({"ok": True, "reply": res.get("text", ""), "model": res.get("usedModel", ""), "latency_ms": res.get("latencyMs", 0)})
-    except Exception as e:
-        return _err(str(e))
-
-
 async def h_dm_link_now(request: web.Request):
     bot = _bot(request)
     ok, msg = await announce_dashboard_link(bot, force_dm=True)
@@ -1957,8 +1861,18 @@ async def h_menu_send(request: web.Request):
 
 
 async def h_words_get(request: web.Request):
-    words = _extras().get_words()
-    return web.json_response({"ok": True, "words": [{"trigger": k, "response": v} for k, v in words.items()]})
+    bot = _bot(request)
+    entries = _extras().get_word_entries()
+    members = []
+    gid_raw = request.query.get("gid", "").strip()
+    if gid_raw.isdigit():
+        g = bot.get_guild(int(gid_raw))
+        if g:
+            members = [
+                {"id": str(m.id), "display_name": m.display_name, "username": m.name}
+                for m in sorted((x for x in getattr(g, "members", []) if not getattr(x, "bot", False)), key=lambda x: x.display_name.lower())[:400]
+            ]
+    return web.json_response({"ok": True, "words": entries, "members": members})
 
 
 async def h_words_put(request: web.Request):
@@ -1967,9 +1881,8 @@ async def h_words_put(request: web.Request):
         items = body.get("words") or []
     except Exception:
         return _err("Dữ liệu không hợp lệ")
-    words = {str(i.get("trigger", "")): str(i.get("response", "")) for i in items if isinstance(i, dict)}
-    saved = _extras().set_words(words)
-    return web.json_response({"ok": True, "count": len(saved)})
+    saved = _extras().set_word_entries(items)
+    return web.json_response({"ok": True, "count": len(saved), "words": saved})
 
 
 async def h_welcome_put(request: web.Request):
@@ -2046,6 +1959,10 @@ async def h_ticket_panel_put(request: web.Request):
         body = await request.json()
     except Exception:
         return _err("Dữ liệu không hợp lệ")
+    if isinstance(body, dict) and isinstance(body.get("buttons"), dict):
+        for bk, bv in body["buttons"].items():
+            if isinstance(bv, dict) and bv.get("emoji"):
+                bv["emoji"] = _normalize_emoji_str(bv["emoji"])
     if h.get("save_ticket_panel_config"):
         h["save_ticket_panel_config"](body)
     cfg = h["load_ticket_panel_config"]() if h.get("load_ticket_panel_config") else body
@@ -2463,7 +2380,6 @@ _SAFE_CODE_ROOT_FILES = {
     "main.py",
     "app.py",
     "requirements.txt",
-    "cloudflare_gemini_proxy.js",
     "DEPLOY_GUIDE.md",
 }
 
@@ -2574,17 +2490,8 @@ async def _apply_code_zip_bytes(
 
 
 async def _collect_host_status(bot: commands.Bot) -> Dict[str, Any]:
-    from cogs.ai_chatbot import AI_ENGINE_VERSION
     from cogs.host_renewal import get_renewal_status
 
-    ai_cog = _ai_cog(bot)
-    ai_info = {
-        "engine_version": AI_ENGINE_VERSION,
-        "default_model": getattr(getattr(ai_cog, "ai_service", None), "default_model", "N/A") if ai_cog else "N/A",
-        "last_provider": getattr(getattr(ai_cog, "ai_service", None), "last_provider", "N/A") if ai_cog else "N/A",
-        "region_blocked": bool(getattr(getattr(ai_cog, "ai_service", None), "region_blocked", False)) if ai_cog else False,
-        "last_error": str(getattr(getattr(ai_cog, "ai_service", None), "last_error_summary", ""))[:180] if ai_cog else "",
-    }
     lat_ms = 0
     try:
         if bot.latency is not None and not math.isinf(bot.latency) and not math.isnan(bot.latency):
@@ -2593,6 +2500,7 @@ async def _collect_host_status(bot: commands.Bot) -> Dict[str, Any]:
         lat_ms = 0
 
     return {
+        "bot_version": "v1.6.0",
         "bot_name": str(bot.user or "Bot"),
         "bot_id": str(getattr(bot.user, "id", 0) or 0),
         "guilds": len(bot.guilds),
@@ -2601,7 +2509,6 @@ async def _collect_host_status(bot: commands.Bot) -> Dict[str, Any]:
         "python": sys.version.split()[0],
         "extensions": sorted(list(bot.extensions.keys())),
         "storage": get_host_storage_info(_db_path(bot)),
-        "ai": ai_info,
         "renewal": get_renewal_status(),
     }
 
@@ -2732,7 +2639,7 @@ async def h_host_restart(request: web.Request):
 _MCP_TOOLS_SPEC = [
     {
         "name": "host_status",
-        "description": "Xem trạng thái bot đang chạy trên Host (phiên bản, cogs, AI health, hạn gia hạn 4 ngày).",
+        "description": "Xem trạng thái bot đang chạy trên Host (phiên bản, cogs, dung lượng DB, hạn gia hạn 4 ngày).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -2740,7 +2647,7 @@ _MCP_TOOLS_SPEC = [
         "description": "Hot-reload 1 Cog cụ thể trên host mà không cần khởi động lại bot.",
         "inputSchema": {
             "type": "object",
-            "properties": {"cog": {"type": "string", "description": "VD: cogs.ai_chatbot, cogs.word_guard, cogs.anti_raid_scam"}},
+            "properties": {"cog": {"type": "string", "description": "VD: cogs.word_guard, cogs.anti_raid_scam, cogs.mk_extras, cogs.server_fund"}},
             "required": ["cog"],
         },
     },
@@ -3040,15 +2947,9 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_post("/api/guild/{gid}/spending/bulk-import", h_spending_bulk)
     r.add_delete("/api/guild/{gid}/spending/{uid}", h_spending_delete)
 
-    # Products CRUD
+    # Products CRUD & DM Link
     r.add_get("/api/products", h_products_get)
     r.add_put("/api/products", h_products_put)
-
-    # AI & Gemini Multi-Key Pool
-    r.add_get("/api/ai/keys", h_ai_keys_get)
-    r.add_post("/api/ai/keys", h_ai_keys_post)
-    r.add_post("/api/ai/config", h_ai_config_post)
-    r.add_post("/api/ai/test", h_ai_test)
     r.add_post("/api/dm-link", h_dm_link_now)
 
     # Host & Backup + Renewal (4 ngày) + Remote MCP Deploy
@@ -3223,7 +3124,9 @@ class DashboardCog(commands.Cog):
     async def cog_load(self):
         for name, menu in load_menus().items():
             try:
-                self.bot.add_view(build_runtime_menu_view(name, menu, None))
+                gid_raw = str(menu.get("last_guild_id") or "0")
+                guild_obj = self.bot.get_guild(int(gid_raw)) if gid_raw.isdigit() and int(gid_raw) > 0 else None
+                self.bot.add_view(build_runtime_menu_view(name, menu, guild_obj))
             except Exception as e:
                 print(f"⚠️ [Dashboard] Lỗi nạp menu '{name}': {e}")
 

@@ -133,7 +133,6 @@ tr:last-child td{border-bottom:0}
     <button data-p="overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span>Tổng quan</span></button>
     <button data-p="sepay"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>SePay & Bank</span></button>
     <button data-p="donate"><svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg><span>Tích lũy Donate</span></button>
-    <button data-p="ai"><svg viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg><span>AI & Gemini Keys</span></button>
     <button data-p="products"><svg viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg><span>Sản phẩm</span></button>
     <button data-p="menus"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>Menu & Bảng</span></button>
     <button data-p="bills"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg><span>Bill & Legit</span></button>
@@ -211,20 +210,68 @@ async function api(path, method='GET', body){
   return j;
 }
 
-const EMOJI_RE = /<(a?):(\w{2,32}):(\d{15,25})>/;
+const EMOJI_RE = /<(a?):([A-Za-z0-9_~-]{1,32}):(\d{15,25})>/;
+const SHORTCODE_RE = /^:([A-Za-z0-9_~-]{1,32}):$/;
+function allKnownEmojis(){
+  return [...(S.guild?.emojis || []), ...(S.guild?.extra_emojis || [])];
+}
+function findKnownEmojiById(eid){
+  const idStr = String(eid || '');
+  if (!idStr) return null;
+  return allKnownEmojis().find(e => String(e.id) === idStr) || null;
+}
+function findKnownEmojiByName(name){
+  const low = String(name || '').toLowerCase();
+  if (!low) return null;
+  const gList = S.guild?.emojis || [];
+  const xList = S.guild?.extra_emojis || [];
+  return (
+    gList.find(e => e.animated && e.name.toLowerCase() === low) ||
+    gList.find(e => e.name.toLowerCase() === low) ||
+    xList.find(e => e.animated && e.name.toLowerCase() === low) ||
+    xList.find(e => e.name.toLowerCase() === low) ||
+    null
+  );
+}
+function buildEmojiImg(eid, alt, animated, cls, size=48){
+  const src = animated
+    ? `https://cdn.discordapp.com/emojis/${eid}.gif?size=${size}`
+    : `https://cdn.discordapp.com/emojis/${eid}.png?size=${size}`;
+  const img = el('img', {class: cls || 'cemoji', src, alt: alt || 'emoji', loading: 'lazy'});
+  if (animated) {
+    img.onerror = function(){
+      if (!this.dataset.fb) {
+        this.dataset.fb = '1';
+        this.src = `https://cdn.discordapp.com/emojis/${eid}.webp?size=${size}&animated=true`;
+      }
+    };
+  }
+  return img;
+}
 function emojiEl(code, cls){
-  const m = EMOJI_RE.exec(code||'');
-  if (m) return el('img',{class:cls||'cemoji',src:`https://cdn.discordapp.com/emojis/${m[3]}.${m[1]?'gif':'png'}?size=48`,alt:m[2]});
-  return document.createTextNode(code||'');
+  const raw = String(code || '').trim();
+  const m = EMOJI_RE.exec(raw);
+  if (m) {
+    const known = findKnownEmojiById(m[3]);
+    const isAnim = Boolean(m[1]) || Boolean(known && known.animated);
+    return buildEmojiImg(m[3], known ? known.name : m[2], isAnim, cls || 'cemoji', 48);
+  }
+  const sm = SHORTCODE_RE.exec(raw);
+  if (sm) {
+    const known = findKnownEmojiByName(sm[1]);
+    if (known) return buildEmojiImg(known.id, known.name, Boolean(known.animated), cls || 'cemoji', 48);
+  }
+  return document.createTextNode(code || '');
 }
 function richText(parent, text){
-  const map = {};
-  (S.guild?.extra_emojis||[]).forEach(e=>{ if (!map[e.name.toLowerCase()]) map[e.name.toLowerCase()]=e.code; });
-  (S.guild?.emojis||[]).forEach(e=>map[e.name.toLowerCase()]=e.code);
-  String(text||'').split(/(<a?:\w{2,32}:\d{15,25}>|:\w{2,32}:)/g).forEach(part=>{
+  String(text || '').split(/(<a?:[A-Za-z0-9_~-]{1,32}:\d{15,25}>|:[A-Za-z0-9_~-]{1,32}:)/g).forEach(part=>{
     if (!part) return;
     if (EMOJI_RE.test(part)) parent.append(emojiEl(part));
-    else if (/^:\w{2,32}:$/.test(part) && map[part.slice(1,-1).toLowerCase()]) parent.append(emojiEl(map[part.slice(1,-1).toLowerCase()]));
+    else if (SHORTCODE_RE.test(part)) {
+      const known = findKnownEmojiByName(part.slice(1, -1));
+      if (known) parent.append(emojiEl(known.code));
+      else parent.append(document.createTextNode(part));
+    }
     else parent.append(document.createTextNode(part));
   });
 }
@@ -282,14 +329,14 @@ function openEmojiPicker(onPick){
     const q = search.value.trim().toLowerCase();
     const base =
       scope === 'guild' ? gList :
-      scope === 'anim' ? gList.filter(e=>e.animated) :
+      scope === 'anim' ? all.filter(e=>e.animated) :
       scope === 'static' ? gList.filter(e=>!e.animated) :
       scope === 'extra' ? xList : all;
     const filtered = q ? base.filter(e=>e.name.toLowerCase().includes(q) || (e.guild||'').toLowerCase().includes(q)) : base;
 
     tabsBar.replaceChildren(
       el('button',{class:scope==='guild'?'active':'',type:'button',onclick:()=>{scope='guild';draw();}},`Server này (${gList.length})`),
-      el('button',{class:scope==='anim'?'active':'',type:'button',onclick:()=>{scope='anim';draw();}},`Động GIF (${gList.filter(e=>e.animated).length})`),
+      el('button',{class:scope==='anim'?'active':'',type:'button',onclick:()=>{scope='anim';draw();}},`Động GIF (${all.filter(e=>e.animated).length})`),
       el('button',{class:scope==='static'?'active':'',type:'button',onclick:()=>{scope='static';draw();}},`Tĩnh (${gList.filter(e=>!e.animated).length})`),
       el('button',{class:scope==='extra'?'active':'',type:'button',onclick:()=>{scope='extra';draw();}},`Khác & App (${xList.length})`),
       el('button',{class:scope==='all'?'active':'',type:'button',onclick:()=>{scope='all';draw();}},`Tất cả (${all.length})`)
@@ -299,8 +346,9 @@ function openEmojiPicker(onPick){
     grid.replaceChildren();
     const frag = document.createDocumentFragment();
     filtered.forEach(e=>{
-      const b = el('button',{type:'button',title:`:${e.name}:${e.guild?' · '+e.guild:''}`,onclick:()=>{onPick(e.code);close();}},
-        el('img',{src:e.url+'?size=48',alt:e.name,loading:'lazy'}),
+      const img = buildEmojiImg(e.id, e.name, Boolean(e.animated), '', 48);
+      const b = el('button',{type:'button',title:`:${e.name}:${e.animated?' [GIF]':''}${e.guild?' · '+e.guild:''}`,onclick:()=>{onPick(e.code);close();}},
+        img,
         el('span',{},e.name)
       );
       frag.append(b);
@@ -368,7 +416,7 @@ function makeEmojiInsertBtn(field, label='+ Emoji'){
 
 /* ---------- NAVIGATION ---------- */
 const TITLES = {
-  overview:'Tổng quan', sepay:'SePay & Bank', donate:'Tích lũy Donate', ai:'AI & Gemini Keys', products:'Sản phẩm',
+  overview:'Tổng quan', sepay:'SePay & Bank', donate:'Tích lũy Donate', products:'Sản phẩm',
   menus:'Menu & Bảng', bills:'Bill & Legit', channels:'Kênh & Tự động',
   security:'Bảo mật', backup:'Host & Backup'
 };
@@ -380,7 +428,7 @@ async function go(p){
   const v = $('#view');
   v.replaceChildren(el('div',{class:'hint'},'Đang tải...'));
   try {
-    const map = {overview:pgOverview, sepay:pgSepay, donate:pgDonate, ai:pgAi, products:pgProducts, menus:pgMenusHub, bills:pgBillsHub, channels:pgChannelsHub, security:pgSecurityHub, backup:pgBackup};
+    const map = {overview:pgOverview, sepay:pgSepay, donate:pgDonate, products:pgProducts, menus:pgMenusHub, bills:pgBillsHub, channels:pgChannelsHub, security:pgSecurityHub, backup:pgBackup};
     if (map[p]) await map[p](v);
   } catch(e) {
     console.error(e);
@@ -439,123 +487,6 @@ async function pgOverview(v){
             toast(r.message || 'Đã gửi DM');
           }},'Gửi lại DM'),
           el('button',{class:'btn',type:'button',onclick:()=>go('sepay')},'SePay')
-        )
-      )
-    )
-  );
-}
-
-/* ---------- 2B. AI & GEMINI MULTI-KEY POOL + FALLBACK ---------- */
-async function pgAi(v){
-  const d = await api('/ai/keys');
-  const rt = d.runtime || {};
-  const keys = d.keys || [];
-
-  const taKeys = el('textarea',{class:'mono',style:'min-height:110px',placeholder:'Dán nhiều Gemini API Key vào đây (mỗi dòng 1 key)...'});
-  const inBase = el('input',{type:'text',class:'mono',placeholder:'https://your-worker.workers.dev (bỏ trống = gọi trực tiếp Google)',value:rt.gemini_base_url||''});
-  const inProxy = el('input',{type:'text',class:'mono',placeholder:'http://user:pass@ip:port (tùy chọn)',value:rt.gemini_proxy||''});
-  const chkIpv4 = el('input',{type:'checkbox'}); chkIpv4.checked = (rt.force_ipv4 !== '0');
-  const chkFreeFb = el('input',{type:'checkbox'}); chkFreeFb.checked = (rt.enable_free_fallback !== '0');
-  const inOrKey = el('input',{type:'text',class:'mono',placeholder:'sk-or-v1-... (tùy chọn OpenRouter)',value:rt.openrouter_api_key||''});
-  const inOrModel = el('input',{type:'text',class:'mono',placeholder:'google/gemini-2.0-flash-001',value:rt.openrouter_model||'google/gemini-2.0-flash-001'});
-  const inGroqKey = el('input',{type:'text',class:'mono',placeholder:'gsk_... (tùy chọn Groq miễn phí, cực nhanh)',value:rt.groq_api_key||''});
-  const inGroqModel = el('input',{type:'text',class:'mono',placeholder:'llama-3.3-70b-versatile',value:rt.groq_model||'llama-3.3-70b-versatile'});
-  const inCustUrl = el('input',{type:'text',class:'mono',placeholder:'https://your-openai-compat/v1 (tùy chọn)',value:rt.custom_ai_base_url||''});
-  const inCustKey = el('input',{type:'text',class:'mono',placeholder:'API key cho Custom Endpoint (tùy chọn)',value:rt.custom_ai_api_key||''});
-  const inCustModel = el('input',{type:'text',class:'mono',placeholder:'gpt-4o-mini / model id',value:rt.custom_ai_model||''});
-
-  const tbl = keys.length ? el('div',{class:'tbl-wrap'}, el('table',{},
-    el('thead',{},el('tr',{},el('th',{},'#'),el('th',{},'Key'),el('th',{},'Trạng thái'),el('th',{},'Gọi / OK'),el('th',{},'Lỗi gần nhất'))),
-    el('tbody',{}, ...keys.map((k,i)=>el('tr',{},
-      el('td',{class:'mono hint'}, String(i+1)),
-      el('td',{class:'mono'}, k.masked),
-      el('td',{}, el('span',{class:'pill '+(k.status==='active'?'ok':(k.status==='cooldown'?'warn':'bad'))}, k.status)),
-      el('td',{class:'mono'}, `${k.requests} / ${k.success}`),
-      el('td',{class:'hint mono'}, k.last_error || '-')
-    )))
-  )) : el('div',{class:'hint'},'Chưa có Gemini API Key nào trong config/gemini_keys.txt hoặc .env.');
-
-  v.replaceChildren(
-    el('div',{class:'grid g4',style:'margin-bottom:14px'},
-      el('div',{class:'card'},el('div',{class:'stat'},d.total_keys||0,el('small',{},'Tổng Gemini Keys'))),
-      el('div',{class:'card'},el('div',{class:'stat'},d.active||0,el('small',{},'Sẵn sàng · '+(d.engine_version||'')))),
-      el('div',{class:'card'},el('div',{class:'stat'},d.last_provider||'gemini',el('small',{},'Provider hoạt động gần nhất'))),
-      el('div',{class:'card'},el('div',{class:'stat'},d.region_blocked?'FALLBACK':'OK',el('small',{},d.region_blocked?'IP host bị chặn 403 → Đang dùng Fallback':'Model: '+(d.default_model||'-'))))
-    ),
-    el('div',{class:'grid split'},
-      el('div',{},
-        el('div',{class:'card'},
-          el('h2',{},'Pool Gemini API Keys (Chống hết Quota 1 Key)',
-            el('button',{class:'btn ghost sm fit',type:'button',onclick:async()=>{
-              await api('/ai/keys','POST',{mode:'reset'});
-              toast('Đã hồi phục & nạp lại toàn bộ key'); pgAi(v);
-            }},'Reset trạng thái')
-          ),
-          tbl
-        ),
-        el('div',{class:'card'},
-          el('h2',{},'Thêm / Thay hàng loạt Key (config/gemini_keys.txt)'),
-          taKeys,
-          el('div',{class:'row',style:'margin-top:10px'},
-            el('button',{class:'btn',type:'button',onclick:async()=>{
-              const r = await api('/ai/keys','POST',{keys_text:taKeys.value, mode:'append'});
-              toast('Đã thêm! Tổng Pool: ' + r.total_keys + ' keys'); pgAi(v);
-            }},'Thêm vào Pool'),
-            el('button',{class:'btn ghost',type:'button',onclick:async()=>{
-              if (!confirm('Thay toàn bộ config/gemini_keys.txt bằng danh sách mới?')) return;
-              const r = await api('/ai/keys','POST',{keys_text:taKeys.value, mode:'replace'});
-              toast('Đã cập nhật Pool: ' + r.total_keys + ' keys'); pgAi(v);
-            }},'Ghi đè toàn bộ')
-          )
-        )
-      ),
-      el('div',{},
-        el('div',{class:'card'},
-          el('h2',{},'Chống HTTP 403 & Chuỗi Dự Phòng AI (Multi-Provider)',
-            d.region_blocked ? el('span',{class:'pill warn'},'Đang Fallback') : el('span',{class:'pill ok'},'OK')
-          ),
-          d.last_error_summary ? el('div',{class:'hint mono',style:'margin-bottom:8px;color:#fbbf24'},'Gần nhất: '+d.last_error_summary) : false,
-          el('label',{class:'chk'}, chkIpv4, 'Ép kết nối IPv4 (tránh dải IPv6 KataBump/OVH bị Google chặn 403)'),
-          el('label',{class:'chk'}, chkFreeFb, 'Bật Free AI Fallback tự động (không cần Key, không bị chặn vùng EU)'),
-          el('label',{},'GEMINI_BASE_URL (Cloudflare Worker Reverse Proxy)'), inBase,
-          el('label',{},'HTTP/HTTPS Proxy (tùy chọn)'), inProxy,
-          el('div',{class:'grid g2',style:'margin-top:6px'},
-            el('div',{},el('label',{},'Groq API Key (dự phòng siêu nhanh)'), inGroqKey),
-            el('div',{},el('label',{},'Groq Model'), inGroqModel)
-          ),
-          el('div',{class:'grid g2',style:'margin-top:6px'},
-            el('div',{},el('label',{},'OpenRouter API Key'), inOrKey),
-            el('div',{},el('label',{},'OpenRouter Model'), inOrModel)
-          ),
-          el('div',{class:'grid g3',style:'margin-top:6px'},
-            el('div',{},el('label',{},'Custom OpenAI URL'), inCustUrl),
-            el('div',{},el('label',{},'Custom API Key'), inCustKey),
-            el('div',{},el('label',{},'Custom Model'), inCustModel)
-          ),
-          el('div',{class:'hint',style:'margin-top:6px'},'Nếu host KataBump bị Google trả 403 HTML: bot tự chuyển sang Custom → Groq → OpenRouter → Free AI Fallback để AI Agent luôn chat mượt!'),
-          el('div',{class:'row',style:'margin-top:12px'},
-            el('button',{class:'btn',type:'button',onclick:async()=>{
-              const r = await api('/ai/config','POST',{
-                gemini_base_url:inBase.value.trim(),
-                gemini_proxy:inProxy.value.trim(),
-                force_ipv4:chkIpv4.checked?'1':'0',
-                enable_free_fallback:chkFreeFb.checked?'1':'0',
-                groq_api_key:inGroqKey.value.trim(),
-                groq_model:inGroqModel.value.trim(),
-                openrouter_api_key:inOrKey.value.trim(),
-                openrouter_model:inOrModel.value.trim(),
-                custom_ai_base_url:inCustUrl.value.trim(),
-                custom_ai_api_key:inCustKey.value.trim(),
-                custom_ai_model:inCustModel.value.trim(),
-              });
-              toast('Đã lưu (' + (r.models_synced||0) + ' Gemini models)'); pgAi(v);
-            }},'Lưu & Sync Model'),
-            el('button',{class:'btn ghost',type:'button',onclick:async()=>{
-              const r = await api('/ai/test','POST',{});
-              toast('OK (' + r.model + ' · ' + r.latency_ms + 'ms): ' + r.reply);
-              pgAi(v);
-            }},'Test AI Live')
-          )
         )
       )
     )
@@ -2371,21 +2302,181 @@ async function pgChannelsHub(v){
         )
       ));
     } else if (sub==='words'){
-      const r = await api('/words'); const items = r.words || [];
+      const r = await api('/words' + (S.gid ? ('?gid=' + encodeURIComponent(S.gid)) : ''));
+      const items = (r.words || []).map(w => ({
+        trigger: w.trigger || '',
+        response: w.response || '',
+        mode: w.mode || 'all',
+        role_ids: Array.isArray(w.role_ids) ? [...w.role_ids] : [],
+        user_ids: Array.isArray(w.user_ids) ? [...w.user_ids] : [],
+        except_user_ids: Array.isArray(w.except_user_ids) ? [...w.except_user_ids] : [],
+        _open: false
+      }));
+      const members = r.members || [];
+      const rolesList = S.guild?.roles || [];
       const box = el('div');
+
+      function roleName(rid){
+        const f = rolesList.find(x => x.id === rid);
+        return f ? ('@' + f.name) : ('@Role:' + rid);
+      }
+      function userName(uid){
+        const f = members.find(x => x.id === uid);
+        return f ? `${f.display_name} (${uid})` : `ID: ${uid}`;
+      }
+      function scopeSummary(it){
+        const rc = (it.role_ids || []).length;
+        const uc = (it.user_ids || []).length;
+        const ec = (it.except_user_ids || []).length;
+        if (!it.mode || it.mode === 'all' || (!rc && !uc)) return {txt:'Mọi người', cls:''};
+        const parts = [];
+        if (rc) parts.push(rc + ' Role');
+        if (uc) parts.push(uc + ' User');
+        if (it.mode === 'exclude') return {txt:'Trừ: ' + parts.join(' · '), cls:'warn'};
+        return {txt:'Chỉ: ' + parts.join(' · ') + (ec ? (' (trừ ' + ec + ')') : ''), cls:'ok'};
+      }
+      function makeChips(arr, labelFn, onChanged){
+        if (!arr.length) return el('div',{class:'hint',style:'font-size:12px'},'Chưa chọn mục nào.');
+        return el('div',{style:'display:flex;flex-wrap:wrap;gap:6px;margin-top:4px'},
+          ...arr.map((id, k) => el('span',{
+            class:'pill',
+            style:'display:inline-flex;align-items:center;gap:6px;padding:3px 8px;background:var(--panel2);border:1px solid var(--line2);font-size:12px'
+          },
+            labelFn(id),
+            el('button',{
+              type:'button',
+              style:'background:none;border:0;color:var(--sub);cursor:pointer;padding:0;font-size:12px;line-height:1',
+              onclick:()=>{ arr.splice(k,1); onChanged(); }
+            },'✕')
+          ))
+        );
+      }
+
       function drawW(){
-        box.replaceChildren(...items.map((it,i)=>{
-          const t=el('input',{type:'text',placeholder:'Từ hoặc cụm từ (VD: bảng giá, *nitro*)',value:it.trigger||''}); t.oninput=()=>it.trigger=t.value;
-          const rp=el('input',{type:'text',placeholder:'Nội dung tự động trả lời ({user}, :emoji:)',value:it.response||''}); rp.oninput=()=>it.response=rp.value;
-          return el('div',{class:'row',style:'margin-bottom:6px'}, t, rp, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{items.splice(i,1);drawW();}},'✕'));
+        if (!items.length){
+          box.replaceChildren(el('div',{class:'hint'},'Chưa có từ khóa phản hồi tự động nào. Bấm "+ Thêm" để tạo.'));
+          return;
+        }
+        box.replaceChildren(...items.map((it, i) => {
+          const t = el('input',{type:'text',placeholder:'Từ hoặc cụm từ (VD: gay, bảng giá, *nitro*)',value:it.trigger||''});
+          t.oninput = () => it.trigger = t.value;
+          const rp = el('input',{type:'text',placeholder:'Nội dung tự động trả lời ({user}, :emoji:)',value:it.response||''});
+          rp.oninput = () => it.response = rp.value;
+
+          const sm = scopeSummary(it);
+          const btnScope = el('button',{
+            class:'btn ghost sm fit',
+            type:'button',
+            style:'white-space:nowrap;' + (sm.cls==='warn' ? 'border-color:#d97706;color:#fbbf24' : (sm.cls==='ok' ? 'border-color:#23a559;color:#4ade80' : '')),
+            onclick:()=>{ it._open = !it._open; drawW(); }
+          }, (it._open ? '▾ ' : '⚙ ') + sm.txt);
+
+          const topRow = el('div',{class:'row'},
+            t, rp, btnScope,
+            el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{ items.splice(i,1); drawW(); }},'✕')
+          );
+
+          if (!it._open){
+            return el('div',{style:'margin-bottom:8px'}, topRow);
+          }
+
+          // Expanded Role & User Scope Drawer
+          const selMode = el('select',{},
+            el('option',{value:'all'},'Mọi người (Áp dụng cho tất cả thành viên)'),
+            el('option',{value:'exclude'},'Không áp dụng cho Role / Người chơi chọn bên dưới (Loại trừ)'),
+            el('option',{value:'only'},'Chỉ áp dụng cho Role / Người chơi chọn bên dưới')
+          );
+          selMode.value = it.mode || 'all';
+          selMode.onchange = () => { it.mode = selMode.value; drawW(); };
+
+          const addRoleSel = roleSelect('0', {none:'— Chọn Role để thêm —'});
+          addRoleSel.onchange = () => {
+            if (addRoleSel.value !== '0'){
+              if (!it.role_ids.includes(addRoleSel.value)) it.role_ids.push(addRoleSel.value);
+              if (it.mode === 'all') it.mode = 'exclude';
+              drawW();
+            }
+          };
+
+          const addMemSel = el('select',{},
+            el('option',{value:''},'— Chọn thành viên để thêm —'),
+            ...members.map(m => el('option',{value:m.id}, `${m.display_name} (@${m.username})`))
+          );
+          const addUidIn = el('input',{type:'text',class:'mono',placeholder:'Hoặc nhập User ID...'});
+          addMemSel.onchange = () => {
+            if (addMemSel.value){
+              if (!it.user_ids.includes(addMemSel.value)) it.user_ids.push(addMemSel.value);
+              if (it.mode === 'all') it.mode = 'exclude';
+              drawW();
+            }
+          };
+          const addUidBtn = el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{
+            const d = addUidIn.value.replace(/\D+/g,'');
+            if (!d) return toast('Nhập User ID hợp lệ', true);
+            if (!it.user_ids.includes(d)) it.user_ids.push(d);
+            if (it.mode === 'all') it.mode = 'exclude';
+            drawW();
+          }},'+ Thêm ID');
+
+          const drawerChildren = [
+            el('div',{style:'margin-bottom:8px'}, el('label',{},'Chế độ lọc phạm vi cho từ khóa này'), selMode)
+          ];
+
+          if (it.mode !== 'all'){
+            const lblRole = it.mode === 'exclude' ? 'Role KHÔNG áp dụng (bỏ qua)' : 'Role ĐƯỢC áp dụng (chỉ các Role này)';
+            const lblUser = it.mode === 'exclude' ? 'Người chơi KHÔNG áp dụng (bỏ qua)' : 'Người chơi ĐƯỢC áp dụng';
+            drawerChildren.push(
+              el('div',{class:'grid g2',style:'gap:10px'},
+                el('div',{},
+                  el('label',{}, lblRole),
+                  addRoleSel,
+                  makeChips(it.role_ids, roleName, drawW)
+                ),
+                el('div',{},
+                  el('label',{}, lblUser),
+                  el('div',{class:'row'}, addMemSel, addUidIn, addUidBtn),
+                  makeChips(it.user_ids, userName, drawW)
+                )
+              )
+            );
+            if (it.mode === 'only'){
+              const exUidIn = el('input',{type:'text',class:'mono',placeholder:'User ID miễn trừ riêng (dù có Role trên)...'});
+              const exMemSel = el('select',{},
+                el('option',{value:''},'— Chọn người chơi loại trừ phụ —'),
+                ...members.map(m => el('option',{value:m.id}, `${m.display_name} (@${m.username})`))
+              );
+              exMemSel.onchange = () => {
+                if (exMemSel.value && !it.except_user_ids.includes(exMemSel.value)){ it.except_user_ids.push(exMemSel.value); drawW(); }
+              };
+              drawerChildren.push(
+                el('div',{style:'margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)'},
+                  el('label',{},'Ngoại lệ (tùy chọn): Bỏ qua riêng người chơi này dù họ đang có Role ở trên'),
+                  el('div',{class:'row'}, exMemSel, exUidIn, el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{
+                    const d = exUidIn.value.replace(/\D+/g,'');
+                    if (d && !it.except_user_ids.includes(d)){ it.except_user_ids.push(d); drawW(); }
+                  }},'+ Trừ ID')),
+                  makeChips(it.except_user_ids, userName, drawW)
+                )
+              );
+            }
+          }
+
+          return el('div',{style:'margin-bottom:10px;padding:10px;border:1px solid var(--line2);border-radius:10px;background:rgba(255,255,255,0.015)'},
+            topRow,
+            el('div',{style:'margin-top:10px;padding-top:10px;border-top:1px solid var(--line)'}, ...drawerChildren)
+          );
         }));
       }
       drawW();
       body.replaceChildren(el('div',{class:'card'},
-        el('h2',{},'Phản hồi tự động (Khớp từ & cụm từ trong câu)', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{items.push({trigger:'',response:''});drawW();}},'+ Thêm')),
-        el('div',{class:'hint',style:'margin-bottom:10px'},'Tự động rep khi tin nhắn CÓ CHỨA từ hoặc cụm từ khóa (ưu tiên cụm từ dài nhất, cooldown 3s). Dùng *từ* nếu muốn khớp cả khi dính liền trong chữ khác.'),
+        el('h2',{},'Phản hồi tự động (Khớp từ & cụm từ trong câu)', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{items.push({trigger:'',response:'',mode:'all',role_ids:[],user_ids:[],except_user_ids:[],_open:true});drawW();}},'+ Thêm')),
+        el('div',{class:'hint',style:'margin-bottom:10px'},'Tự động rep khi tin nhắn CÓ CHỨA từ hoặc cụm từ khóa (ưu tiên cụm từ dài nhất, cooldown 3s). Bấm nút "⚙ Mọi người" ở từng dòng để chọn KHÔNG áp dụng cho Role/User hoặc CHỈ áp dụng cho Role/User nhất định.'),
         box,
-        el('div',{style:'margin-top:10px'}, el('button',{class:'btn',type:'button',onclick:async()=>{ const j=await api('/words','PUT',{words:items}); toast('Đã lưu '+j.count+' mục'); }},'Lưu'))
+        el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
+          const payload = items.map(({_open, ...rest}) => rest);
+          const j = await api('/words','PUT',{words:payload});
+          toast('Đã lưu ' + j.count + ' từ khóa & phạm vi lọc!');
+        }},'Lưu'))
       ));
     } else {
       const w = S.guild?.welcome || {};
@@ -2637,7 +2728,7 @@ async function pgBackup(v){
   const codeZipIn = el('input',{type:'file',accept:'.zip'});
   const chkRestart = el('input',{type:'checkbox'}); chkRestart.checked = true;
   const selCog = el('select',{},
-    ...['cogs.ai_chatbot','cogs.word_guard','cogs.mk_extras','cogs.anti_raid_scam','cogs.host_renewal','cogs.anti_alt','cogs.server_fund','cogs.product_panel'].map(c=>el('option',{value:c},c))
+    ...['cogs.word_guard','cogs.mk_extras','cogs.anti_raid_scam','cogs.host_renewal','cogs.anti_alt','cogs.server_fund','cogs.product_panel'].map(c=>el('option',{value:c},c))
   );
 
   v.replaceChildren(
@@ -2645,7 +2736,7 @@ async function pgBackup(v){
       el('div',{class:'card'},el('div',{class:'stat'},st.platform||'Host',el('small',{},'Nền tảng'))),
       el('div',{class:'card'},el('div',{class:'stat'},(st.db_size_kb||0)+' KB',el('small',{},'bot_data.db'))),
       el('div',{class:'card'},el('div',{class:'stat'},rn.human_left||'-',el('small',{},'Hạn gia hạn: '+(rn.next_due_at||'').slice(0,10)))),
-      el('div',{class:'card'},el('div',{class:'stat'},(hst.extensions||[]).length+' Cogs',el('small',{},'Engine: '+(hst.ai?.engine_version||'-'))))
+      el('div',{class:'card'},el('div',{class:'stat'},(hst.extensions||[]).length+' Cogs',el('small',{},'Phiên bản: '+(hst.bot_version||'v1.6.0'))))
     ),
     el('div',{class:'grid g2',style:'margin-bottom:14px'},
       el('div',{class:'card'},

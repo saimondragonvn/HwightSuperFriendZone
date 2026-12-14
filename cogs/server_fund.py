@@ -258,9 +258,18 @@ def _parse_emoji(raw: str, guild: Optional[discord.Guild] = None):
         from bot import parse_discord_emoji
         return parse_discord_emoji(raw, guild)
     except Exception:
-        m = re.match(r"^<(a?):([A-Za-z0-9_]{2,32}):(\d{15,25})>$", raw)
+        m = re.match(r"^<(a?):([A-Za-z0-9_~-]{1,32}):(\d{15,25})>$", raw)
         if m:
-            return discord.PartialEmoji(name=m.group(2), id=int(m.group(3)), animated=bool(m.group(1)))
+            eid = int(m.group(3))
+            is_anim = bool(m.group(1))
+            ename = m.group(2)
+            if guild and getattr(guild, "emojis", None):
+                for e in guild.emojis:
+                    if e.id == eid:
+                        is_anim = is_anim or bool(e.animated)
+                        ename = e.name
+                        break
+            return discord.PartialEmoji(name=ename, id=eid, animated=is_anim)
         if any(ord(c) > 127 for c in raw):
             return raw[:8]
         return None

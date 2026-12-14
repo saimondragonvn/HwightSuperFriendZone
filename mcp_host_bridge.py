@@ -4,13 +4,12 @@
 HWIGHT HOST MCP BRIDGE (STDIO JSON-RPC 2.0 MCP SERVER)
 - Kết nối trực tiếp IDE / Antigravity tới Host chạy Bot Discord (KataBump /
   Pterodactyl / Railway / Render / VPS) để:
-  1. Kiểm tra trạng thái sống, phiên bản AI Engine, Cogs, hạn gia hạn 4 ngày.
+  1. Kiểm tra trạng thái sống, Cogs đang nạp, DB, hạn gia hạn 4 ngày.
   2. Tự động kiểm tra cú pháp Python, nén deploy_code_only.zip và đẩy thẳng
      lên host qua Bot Host API (/dash/api/host/upload-code) hoặc Pterodactyl
      Client API (upload + decompress + restart).
   3. Hot-reload 1 Cog cụ thể hoặc Restart bot từ xa.
   4. Kiểm tra / đánh dấu đã gia hạn Host 4 ngày (KataBump).
-  5. Test trực tiếp AI Agent (Gemini + Fallback) ngay trên host.
 - Zero-Leak: Đọc toàn bộ thông tin kết nối từ file `.env` cục bộ, không
   hardcode bất kỳ secret hay API key nào trong mã nguồn.
 =============================================================================
@@ -38,10 +37,8 @@ CODE_DEPLOY_FILES = [
     "main.py",
     "app.py",
     "requirements.txt",
-    "cloudflare_gemini_proxy.js",
     "DEPLOY_GUIDE.md",
     "web/dashboard.html",
-    "cogs/ai_chatbot.py",
     "cogs/anti_alt.py",
     "cogs/anti_raid_scam.py",
     "cogs/autoboost.py",
@@ -229,7 +226,7 @@ def _local_mark_renewed(cycle_days: int = 4, due_date: str = "") -> Dict[str, An
 TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "host_status",
-        "description": "Kiểm tra trạng thái bot đang chạy trên Host (phiên bản AI Engine, cogs đang nạp, DB, trạng thái Gemini/Fallback, hạn gia hạn 4 ngày).",
+        "description": "Kiểm tra trạng thái bot đang chạy trên Host (phiên bản bot, cogs đang nạp, DB, hạn gia hạn 4 ngày).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -245,7 +242,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     },
     {
         "name": "host_reload_cog",
-        "description": "Hot-reload 1 cog trên host (VD: cogs.ai_chatbot, cogs.word_guard, cogs.anti_raid_scam, cogs.mk_extras, cogs.host_renewal) không cần restart.",
+        "description": "Hot-reload 1 cog trên host (VD: cogs.word_guard, cogs.anti_raid_scam, cogs.mk_extras, cogs.host_renewal, cogs.server_fund) không cần restart.",
         "inputSchema": {
             "type": "object",
             "properties": {"cog": {"type": "string"}},
@@ -255,11 +252,6 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "name": "host_restart",
         "description": "Khởi động lại tiến trình bot trên host (main.py / KataBump tự bật lại sau ~5 giây).",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "host_test_ai",
-        "description": "Chạy lệnh test AI trực tiếp trên Host để xác nhận Google Gemini / Fallback hoạt động (không còn HTTP 403).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -326,9 +318,6 @@ def execute_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
 
     if name == "host_restart":
         return _dash_api("POST", "/host/restart", payload={})
-
-    if name == "host_test_ai":
-        return _dash_api("POST", "/ai/test", payload={}, timeout=40)
 
     if name == "host_renewal_status":
         remote = _dash_api("GET", "/host/renewal")

@@ -5,7 +5,7 @@ DISCORD BOT QUẢN LÝ SERVER & TỰ ĐỘNG HÓA STORE (COOKIE STORE STYLE)
 Phiên bản: discord.py v2.x | Database: SQLite3 (bot_data.db)
 Tính năng: Auto AST Calc, VietQR, Secret Paste, Ticket + HTML Transcript,
            Legit System, VIP Key Auto-Revoke, Moderation, Anti-Spam,
-           Pillow BannerGen, Gemini AI FAQ, Revenue Tracking, Bank Webhook.
+           Pillow BannerGen, Revenue Tracking, Bank Webhook.
 =============================================================================
 """
 
@@ -86,7 +86,6 @@ if sys.platform.startswith("win"):
 load_dotenv()
 
 TOKEN = os.getenv("DISCORD_TOKEN", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")  # Token bảo mật SePay/Casso (tùy chọn)
 PORT = int(os.getenv("SERVER_PORT") or os.getenv("PORT") or 8080)
 BOT_OWNER_ID = int(os.getenv("BOT_OWNER_ID", "944428607642664972") or "944428607642664972")
@@ -890,14 +889,20 @@ def auto_cleanup_and_migrate_host_files():
         except Exception as e:
             print(f"⚠️ [HOST MIGRATE] Lỗi khi gộp rpc_config.json: {e}")
 
-    # 2. Xóa vĩnh viễn các file của tính năng đã bỏ (Badge, Orb, Stream, Nối từ)
+    # 2. Xóa vĩnh viễn các file của tính năng đã bỏ (Badge, Orb, Stream, Nối từ, AI Chatbot)
+    data_dir = os.path.join(base_dir, "data")
     obsolete_files = [
         os.path.join(cogs_dir, "badge_spoofer.py"),
         os.path.join(cogs_dir, "quest_orb.py"),
+        os.path.join(cogs_dir, "ai_chatbot.py"),
         os.path.join(base_dir, "badge_spoofer.py"),
         os.path.join(base_dir, "quest_orb.py"),
+        os.path.join(base_dir, "ai_chatbot.py"),
+        os.path.join(base_dir, "cloudflare_gemini_proxy.js"),
         os.path.join(config_dir, "stream_config.json"),
         os.path.join(config_dir, "stream_config.example.json"),
+        os.path.join(config_dir, "ai_runtime_config.json"),
+        os.path.join(data_dir, "channel_models.json"),
         os.path.join(base_dir, "stream_config.json"),
         os.path.join(base_dir, "vietnamese_dictionary.txt"),
     ]
@@ -932,7 +937,6 @@ def auto_cleanup_and_migrate_host_files():
 
 
 ALLOWED_COGS = [
-    "ai_chatbot",
     "anti_alt",
     "anti_raid_scam",
     "autoboost",
@@ -970,6 +974,9 @@ bot.mk_helpers = {
     "GiveawayView": lambda guild=None: GiveawayView(guild),
     "parse_time_duration": lambda t: parse_time_duration(t),
     "parse_discord_emoji": lambda raw, guild=None: parse_discord_emoji(raw, guild),
+    "resolve_guild_emojis_in_text": lambda guild, text: resolve_guild_emojis_in_text(guild, text),
+    "normalize_emoji_code": lambda raw, guild=None: normalize_emoji_code(raw, guild),
+    "refresh_app_emojis_cache": lambda target_bot=None: refresh_app_emojis_cache(target_bot),
     "load_legit_config": lambda: load_legit_config(),
     "save_legit_config": lambda cfg: save_legit_config(cfg),
     "load_bill_config": lambda: load_bill_config(),
@@ -1187,7 +1194,6 @@ DEFAULT_COMMAND_LEVELS = {
     "serverinfo": 0, "thongtinserver": 0,
     "faq": 0, "hoidap": 0,
     "banner": 0,
-    "ask": 0, "gemini": 0, "ai": 0,
     "createticket": 0, "ticket": 0,
     "closerequest": 0, "yeucaudong": 0, "tcr": 0,
     "qr": 0, "vietqr": 0, "bank": 0,
@@ -1279,7 +1285,7 @@ DEFAULT_COMMAND_LEVELS = {
     # Các lệnh mới (Dashboard, Menu, Word, Note, Welcome...)
     "dashboard": 4, "web": 4, "dash": 4,
     "menus": 3, "menulist": 3, "sendmenu": 3, "guimenu": 3,
-    "setword": 3, "xword": 3, "words": 3, "delword": 3,
+    "setword": 3, "xword": 3, "words": 3, "delword": 3, "wordfilter": 3, "wordrule": 3, "loctu": 3,
     "setnote": 3, "xnote": 3, "delnote": 3,
     "setwlc": 3, "testwlc": 3,
     "addtic": 2, "dl": 2, "giaohang": 2,
@@ -2413,10 +2419,13 @@ class TicketCreateBillModal(ui.Modal, title="📦 Lên Đơn Hàng (Tạo Bill)"
 
 
 class TicketControlView(ui.View):
-    """Bảng điều khiển Ticket Persistent (Tất cả nút hỗ trợ Custom Emoji & Label từ menus_ui_config.json)."""
+    """Bảng điều khiển Ticket Persistent (Tất cả nút hỗ trợ Custom Emoji động & Label từ menus_ui_config.json)."""
     def __init__(self, guild: Optional[discord.Guild] = None):
         super().__init__(timeout=None)
         self.add_item(TicketCategorySelect())
+        self._apply_button_configs(guild)
+
+    def _apply_button_configs(self, guild: Optional[discord.Guild] = None):
         cfg = load_menus_ui_config().get("ticket_inside", {})
         btns = cfg.get("buttons", {})
         btn_map = {
@@ -2474,6 +2483,7 @@ class TicketControlView(ui.View):
         embed.description = new_desc
         embed.color = COLOR_SUCCESS
 
+        self._apply_button_configs(interaction.guild)
         button.disabled = True
         button.label = f"{interaction.user.display_name[:20]}"
         await interaction.response.edit_message(embed=embed, view=self)
@@ -2733,36 +2743,134 @@ class TicketControlView(ui.View):
         )
 
 
+_APP_EMOJI_CACHE: list = []
+_CUSTOM_EMOJI_TOKEN_RE = re.compile(r"<(a?):([A-Za-z0-9_~-]{1,32}):(\d{15,25})>")
+_SHORTCODE_TOKEN_RE = re.compile(r"(?<!<a)(?<!<):([A-Za-z0-9_~-]{1,32}):(?!\d+>)")
+
+
+async def refresh_app_emojis_cache(target_bot: Optional[commands.Bot] = None) -> list:
+    """Nạp và lưu đệm toàn bộ Application Emojis của Bot (bao gồm emoji động) để phân giải trên mọi Panel."""
+    global _APP_EMOJI_CACHE
+    b = target_bot or (globals().get("bot"))
+    if b and hasattr(b, "fetch_application_emojis"):
+        try:
+            fetched = await b.fetch_application_emojis()
+            if fetched is not None:
+                _APP_EMOJI_CACHE = list(fetched)
+                try:
+                    setattr(b, "_app_emojis_cache", _APP_EMOJI_CACHE)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return _APP_EMOJI_CACHE
+
+
+def _build_emoji_registry(guild: Optional[discord.Guild] = None) -> tuple[dict[int, tuple[str, bool]], dict[str, tuple[str, int, bool]]]:
+    """
+    Xây dựng bảng tra cứu Emoji theo ID và theo tên từ:
+    1) Emoji của Server hiện tại (ưu tiên cao nhất)
+    2) Emoji của tất cả Server mà Bot đang tham gia (bot.emojis)
+    3) Application Emojis riêng của Bot (_APP_EMOJI_CACHE)
+    Trong cùng bậc ưu tiên, LUÔN ưu tiên emoji động (animated=True) để icon Panel chuyển động mượt.
+    """
+    by_id: dict[int, tuple[str, bool]] = {}
+    by_name: dict[str, tuple[str, int, bool]] = {}
+    name_rank: dict[str, int] = {}
+
+    def _register(pool, base_rank: int):
+        for e in (pool or ()):
+            if getattr(e, "available", True) is False:
+                continue
+            eid = getattr(e, "id", None)
+            ename = str(getattr(e, "name", "") or "").strip()
+            if not eid or not ename:
+                continue
+            eid_int = int(eid)
+            is_anim = bool(getattr(e, "animated", False))
+            prev_id = by_id.get(eid_int)
+            if prev_id is None or (is_anim and not prev_id[1]):
+                by_id[eid_int] = (ename, is_anim)
+            # Điểm ưu tiên: cùng server +2, emoji động +1
+            rank = base_rank + (1 if is_anim else 0)
+            key = ename.lower()
+            if key not in name_rank or rank > name_rank[key]:
+                name_rank[key] = rank
+                by_name[key] = (ename, eid_int, is_anim)
+
+    try:
+        b = globals().get("bot")
+        app_cache = getattr(b, "_app_emojis_cache", None) if b else None
+        _register(app_cache if app_cache else _APP_EMOJI_CACHE, 0)
+        if b and getattr(b, "emojis", None):
+            _register(b.emojis, 2)
+    except Exception:
+        pass
+    if guild and getattr(guild, "emojis", None):
+        _register(guild.emojis, 4)
+
+    return by_id, by_name
+
+
+def normalize_emoji_code(raw: str, guild: Optional[discord.Guild] = None) -> str:
+    """Chuẩn hóa mã emoji: tự nâng <:ten:id> hoặc :ten: sang <a:ten:id> nếu đó là emoji động."""
+    s = (raw or "").strip()
+    if not s or s.lower() in ("none", "null"):
+        return ""
+    by_id, by_name = _build_emoji_registry(guild)
+    m = _CUSTOM_EMOJI_TOKEN_RE.fullmatch(s)
+    if m:
+        eid = int(m.group(3))
+        known = by_id.get(eid)
+        is_anim = bool(m.group(1)) or bool(known and known[1])
+        real_name = known[0] if known else m.group(2)
+        return f"<{'a' if is_anim else ''}:{real_name}:{eid}>"
+    m_sc = re.fullmatch(r":([A-Za-z0-9_~-]{1,32}):", s)
+    if m_sc:
+        hit = by_name.get(m_sc.group(1).lower())
+        if hit:
+            ename, eid, is_anim = hit
+            return f"<{'a' if is_anim else ''}:{ename}:{eid}>"
+    if s.isdigit() and 15 <= len(s) <= 25:
+        known = by_id.get(int(s))
+        if known:
+            return f"<{'a' if known[1] else ''}:{known[0]}:{s}>"
+    return s
+
+
 def resolve_guild_emojis_in_text(guild: Optional[discord.Guild], text: str) -> str:
     """
-    Tự động chuyển đổi shortcode :ten_emoji: trong văn bản thành Emoji riêng (<:ten_emoji:id> hoặc <a:ten_emoji:id>).
-    Ưu tiên emoji của Server hiện tại trước, nếu không có sẽ tìm trong các server khác mà bot tham gia.
+    Tự động:
+    1) Nâng cấp mọi `<:ten:id>` thành `<a:ten:id>` nếu emoji ID đó thực sự là emoji động (fix đứng hình trên Embed/Panel).
+    2) Chuyển đổi shortcode `:ten_emoji:` sang `<a:ten:id>` / `<:ten:id>` (ưu tiên Server hiện tại & emoji động + App Emojis).
     """
     if not text:
         return ""
 
-    emoji_map: dict[str, str] = {}
-    try:
-        if "bot" in globals() and bot and getattr(bot, "emojis", None):
-            for e in bot.emojis:
-                if e.available:
-                    emoji_map.setdefault(e.name.lower(), str(e))
-    except Exception:
-        pass
-    if guild and getattr(guild, "emojis", None):
-        for e in guild.emojis:
-            if e.available:
-                emoji_map[e.name.lower()] = str(e)
-
-    if not emoji_map:
+    by_id, by_name = _build_emoji_registry(guild)
+    if not by_id and not by_name:
         return text
 
-    def _repl(match: re.Match) -> str:
-        name_key = match.group(1).lower()
-        return emoji_map.get(name_key, match.group(0))
+    def _upgrade_tag(match: re.Match) -> str:
+        prefix_a, raw_name, eid_str = match.group(1), match.group(2), match.group(3)
+        known = by_id.get(int(eid_str))
+        if known:
+            real_name, is_anim = known
+            if is_anim or prefix_a:
+                return f"<a:{real_name}:{eid_str}>"
+            return f"<:{real_name}:{eid_str}>"
+        return match.group(0)
 
-    # Chỉ thay thế :emoji_name: khi không nằm trong cấu trúc <:emoji_name:123456> đã có sẵn
-    return re.sub(r"(?<!<a)(?<!<):([a-zA-Z0-9_]{2,32}):(?!\d+>)", _repl, text)
+    out = _CUSTOM_EMOJI_TOKEN_RE.sub(_upgrade_tag, text)
+
+    def _repl_shortcode(match: re.Match) -> str:
+        hit = by_name.get(match.group(1).lower())
+        if not hit:
+            return match.group(0)
+        ename, eid, is_anim = hit
+        return f"<{'a' if is_anim else ''}:{ename}:{eid}>"
+
+    return _SHORTCODE_TOKEN_RE.sub(_repl_shortcode, out)
 
 
 # Alias tương thích cho toàn bộ hàm Bill, Legit và Giveaway
@@ -2999,25 +3107,29 @@ class SetupPriceListModal(ui.Modal, title="⚙️ Setup Bảng Giá & Banner Ser
 
 
 def parse_discord_emoji(raw: str, guild: Optional[discord.Guild] = None):
-    """Phân giải chuỗi emoji (custom server hoặc unicode) thành discord.PartialEmoji hoặc chuỗi emoji hợp lệ."""
+    """Phân giải chuỗi emoji (custom server / App Emoji / unicode) thành discord.PartialEmoji chuẩn (giữ nguyên animated=True)."""
     raw = (raw or "").strip()
     if not raw or raw.lower() in ("none", "null"):
         return None
-    m = re.match(r"^<(a?):([A-Za-z0-9_]{2,32}):(\d{15,25})>$", raw)
+    by_id, by_name = _build_emoji_registry(guild)
+    m = _CUSTOM_EMOJI_TOKEN_RE.fullmatch(raw)
     if m:
-        return discord.PartialEmoji(name=m.group(2), id=int(m.group(3)), animated=bool(m.group(1)))
-    m = re.match(r"^:([A-Za-z0-9_]{2,32}):$", raw)
-    if m:
-        pools = []
-        if guild and getattr(guild, "emojis", None):
-            pools.append(guild.emojis)
-        if "bot" in globals() and bot and getattr(bot, "emojis", None):
-            pools.append(bot.emojis)
-        target_name = m.group(1).lower()
-        for pool in pools:
-            for e in pool:
-                if e.name.lower() == target_name:
-                    return discord.PartialEmoji(name=e.name, id=e.id, animated=e.animated)
+        eid = int(m.group(3))
+        known = by_id.get(eid)
+        is_anim = bool(m.group(1)) or bool(known and known[1])
+        real_name = known[0] if known else m.group(2)
+        return discord.PartialEmoji(name=real_name, id=eid, animated=is_anim)
+    m_sc = re.fullmatch(r":([A-Za-z0-9_~-]{1,32}):", raw)
+    if m_sc:
+        hit = by_name.get(m_sc.group(1).lower())
+        if hit:
+            ename, eid, is_anim = hit
+            return discord.PartialEmoji(name=ename, id=eid, animated=is_anim)
+        return None
+    if raw.isdigit() and 15 <= len(raw) <= 25:
+        known = by_id.get(int(raw))
+        if known:
+            return discord.PartialEmoji(name=known[0], id=int(raw), animated=known[1])
         return None
     if any(ord(c) > 127 for c in raw):
         return raw[:8]
@@ -3537,8 +3649,8 @@ def build_ticket_panel_embed(guild: Optional[discord.Guild] = None) -> discord.E
     cfg = load_ticket_panel_config()
     raw_title = (cfg.get("title") or "Support").strip()
     raw_desc = (cfg.get("description") or "").strip()
-    title = resolve_guild_emojis_in_text(guild, raw_title) if guild else raw_title
-    desc = (resolve_guild_emojis_in_text(guild, raw_desc) if guild else raw_desc) or None
+    title = resolve_guild_emojis_in_text(guild, raw_title)
+    desc = resolve_guild_emojis_in_text(guild, raw_desc) or None
     color_val = _parse_hex_color(cfg.get("color", "#1E1F22"), COLOR_STORE)
     embed = discord.Embed(title=title, description=desc, color=color_val)
     banner = (cfg.get("banner_url") or "").strip()
@@ -5728,7 +5840,7 @@ class GiveawayView(ui.View):
             is_ended=False,
         )
         try:
-            await interaction.message.edit(embed=new_embed, view=GiveawayView())
+            await interaction.message.edit(embed=new_embed, view=GiveawayView(interaction.guild))
         except Exception:
             pass
 
@@ -6793,6 +6905,8 @@ async def handle_user_activity_xp(message: discord.Message):
 async def on_ready():
     global webserver_started
     init_db()
+    # Nạp đệm toàn bộ Application Emojis (bao gồm emoji động) trước khi đăng ký Persistent Views
+    await refresh_app_emojis_cache(bot)
     # Đăng ký Persistent Views để các nút bấm hoạt động xuyên suốt 24/7
     bot.add_view(SecretPasteView())
     bot.add_view(OpenPasteModalView())
@@ -8373,88 +8487,6 @@ async def cmd_faq_del(ctx: commands.Context, *, keyword: str):
         )
         conn.commit()
     await ctx.reply(f"🗑️ Đã xóa FAQ: `{keyword.strip().lower()}`")
-
-
-@bot.command(name="ask")
-async def cmd_ask(ctx: commands.Context, *, question: str):
-    """Hỏi đáp thông minh tích hợp Gemini AI & dữ liệu Store: >ask <câu hỏi>"""
-    ai_cog = bot.get_cog("AI Chatbot")
-    if ai_cog:
-        async with ctx.typing():
-            try:
-                active_model = ai_cog.storage.get_channel_model(ctx.channel.id, ai_cog.ai_service.default_model)
-                res = await ai_cog.ai_service.generate_response(
-                    model_name=active_model,
-                    prompt=question,
-                    system_instruction="Bạn là trợ lý AI chuyên nghiệp của cửa hàng dịch vụ số Discord Store. Hãy trả lời ngắn gọn, lịch sự, nhiệt tình bằng tiếng Việt."
-                )
-                embed = discord.Embed(
-                    title="✨ TRỢ LÝ GEMINI AI - DISCORD STORE",
-                    description=res["text"][:3900],
-                    color=COLOR_CYAN,
-                )
-                embed.set_footer(text=f"Model: {res['usedModel']} • {res['latencyMs']}ms • Hỏi bởi {ctx.author.display_name}")
-                return await ctx.reply(embed=embed)
-            except Exception as e:
-                return await ctx.reply(f"⚠️ Kết nối Gemini AI chưa thành công: {e}")
-
-    if not GEMINI_API_KEY:
-        return await ctx.reply(
-            "🤖 **Trợ lý AI Store:** Admin chưa cấu hình `GEMINI_API_KEY` trong file cấu hình `.env`. "
-            "Quý khách có thể gõ `>banggia` hoặc `>createticket` để được hỗ trợ ngay nhé!"
-        )
-
-    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3-flash-preview"]
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": GEMINI_API_KEY.strip(),
-    }
-    system_prompt = (
-        "Bạn là trợ lý AI chuyên nghiệp của cửa hàng dịch vụ số Discord Store. "
-        "Hãy trả lời ngắn gọn, lịch sự, nhiệt tình bằng tiếng Việt."
-    )
-    payload = {
-        "contents": [{"parts": [{"text": f"{system_prompt}\n\nCâu hỏi khách hàng: {question}"}]}]
-    }
-
-    answer = None
-    last_error = ""
-
-    async with ctx.typing():
-        async with aiohttp.ClientSession() as session:
-            for model_name in models_to_try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-                try:
-                    async with session.post(url, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            try:
-                                answer = data["candidates"][0]["content"]["parts"][0]["text"]
-                                break
-                            except Exception:
-                                pass
-                        else:
-                            last_error = await resp.text()
-                            print(f"⚠️ [GEMINI ERROR {model_name}] HTTP {resp.status}: {last_error}")
-                            if resp.status in (400, 403) and ("API_KEY_INVALID" in last_error or "UNAUTHENTICATED" in last_error):
-                                break
-                except Exception as e:
-                    last_error = str(e)
-                    print(f"⚠️ [GEMINI EXCEPTION {model_name}]: {e}")
-
-    if not answer:
-        print(f"⚠️ [GEMINI FINAL ERROR]: {last_error}")
-        return await ctx.reply(
-            "⚠️ Kết nối Gemini AI chưa thành công! Vui lòng kiểm tra lại `GEMINI_API_KEY` trong file `.env` hoặc thử lại sau giây lát."
-        )
-
-    embed = discord.Embed(
-        title="✨ TRỢ LÝ GEMINI AI - DISCORD STORE",
-        description=answer[:3900],
-        color=COLOR_CYAN,
-    )
-    embed.set_footer(text=f"Hỏi bởi {ctx.author.display_name}")
-    await ctx.reply(embed=embed)
 
 
 # =============================================================================
