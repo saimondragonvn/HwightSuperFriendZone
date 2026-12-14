@@ -23,7 +23,7 @@ from typing import Optional, List, Dict, Any, Tuple
 
 import aiohttp
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from discord import ui
 
 VN_TZ = timezone(timedelta(hours=7))
@@ -116,11 +116,39 @@ def init_fund_db() -> None:
             ("goal_title", "TEXT DEFAULT ''"),
             ("donate_role_id", "INTEGER DEFAULT 0"),
             ("min_role_amount", "INTEGER DEFAULT 0"),
+            ("role_duration_days", "INTEGER DEFAULT 30"),
+            ("role_stack_mode", "TEXT DEFAULT 'extend'"),
             ("qr_minutes", "INTEGER DEFAULT 10"),
         ]
         for col, ddl in migrations:
             if col not in cols:
                 c.execute(f"ALTER TABLE server_fund_settings ADD COLUMN {col} {ddl}")
+
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS server_fund_role_tiers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                role_id INTEGER NOT NULL,
+                min_amount INTEGER DEFAULT 0,
+                duration_days INTEGER DEFAULT 30,
+                match_by TEXT DEFAULT 'single',
+                stack_mode TEXT DEFAULT 'extend',
+                label TEXT DEFAULT ''
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS server_fund_active_roles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                role_id INTEGER NOT NULL,
+                granted_at REAL DEFAULT 0,
+                expires_at REAL DEFAULT 0,
+                duration_days INTEGER DEFAULT 30,
+                source_note TEXT DEFAULT '',
+                UNIQUE(guild_id, user_id, role_id)
+            )
+        """)
 
         c.execute("""
             CREATE TABLE IF NOT EXISTS server_fund_donations (
@@ -324,6 +352,10 @@ def get_fund_settings(guild_id: int) -> Dict[str, Any]:
             d["memo_prefix"] = "DONATE"
         if not d.get("qr_minutes"):
             d["qr_minutes"] = 10
+        if d.get("role_duration_days") is None:
+            d["role_duration_days"] = 30
+        if not d.get("role_stack_mode"):
+            d["role_stack_mode"] = "extend"
         return d
 
 
@@ -333,7 +365,7 @@ def update_fund_settings(guild_id: int, **kwargs) -> Dict[str, Any]:
         "channel_id", "board_channel_id", "board_message_id",
         "bank_code", "account_no", "account_name",
         "goal_amount", "goal_title", "memo_prefix", "fund_name",
-        "donate_role_id", "min_role_amount", "qr_minutes",
+        "donate_role_id", "min_role_amount", "role_duration_days", "role_stack_mode", "qr_minutes",
     }
     fields, values = [], []
     for k, v in kwargs.items():
@@ -346,6 +378,152 @@ def update_fund_settings(guild_id: int, **kwargs) -> Dict[str, Any]:
             conn.execute(f"UPDATE server_fund_settings SET {', '.join(fields)} WHERE guild_id = ?", values)
             conn.commit()
     return get_fund_settings(guild_id)
+
+
+def get_donate_role_tiers(guild_id: int) -> List[Dict[str, Any]]:
+    """Lấy danh sách các gói Role Donate có thời hạn (30 ngày, 60 ngày, 90 ngày, vĩnh viễn...) của server."""
+    init_fund_db()
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM server_fund_role_tiers WHERE guild_id = ? ORDER BY min_amount ASC, duration_days ASC, id ASC",
+            (guild_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def save_donate_role_tiers(guild_id: int, tiers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Lưu danh sách gói Role Donate có thời hạn từ Web Dashboard."""
+    init_fund_db()
+    cleaned: List[Tuple[int, int, int, int, str, str, str]] = []
+    for item in (tiers or [])[:25]:
+        if not isinstance(item, dict):
+            continue
+        rid_str = str(item.get("role_id") or "0").strip()
+        if not rid_str.isdigit() or int(rid_str) <= 0:
+            continue
+        try:
+            min_amt = max(0, int(item.get("min_amount") or 0))
+        except Exception:
+            min_amt = 0
+        try:
+            dur_days = max(0, min(3650, int(item.get("duration_days") if item.get("duration_days") is not None else 30)))
+        except Exception:
+            dur_days = 30
+        match_by = str(item.get("match_by") or "single").strip().lower()
+        if match_by not in ("single", "total"):
+            match_by = "single"
+        stack_mode = str(item.get("stack_mode") or "extend").strip().lower()
+        if stack_mode not in ("extend", "reset"):
+            stack_mode = "extend"
+        label = str(item.get("label") or "").strip()[:60]
+        cleaned.append((guild_id, int(rid_str), min_amt, dur_days, match_by, stack_mode, label))
+
+    with get_db() as conn:
+        conn.execute("DELETE FROM server_fund_role_tiers WHERE guild_id = ?", (guild_id,))
+        for row in cleaned:
+            conn.execute(
+                """
+                INSERT INTO server_fund_role_tiers
+                (guild_id, role_id, min_amount, duration_days, match_by, stack_mode, label)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                row,
+            )
+        conn.commit()
+    return get_donate_role_tiers(guild_id)
+
+
+def get_active_donate_roles(guild_id: int, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Lấy danh sách thành viên đang giữ Role Donate có thời hạn (kèm hạn hết)."""
+    init_fund_db()
+    with get_db() as conn:
+        if user_id:
+            rows = conn.execute(
+                "SELECT * FROM server_fund_active_roles WHERE guild_id = ? AND user_id = ? ORDER BY expires_at ASC",
+                (guild_id, int(user_id)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM server_fund_active_roles WHERE guild_id = ? ORDER BY CASE WHEN expires_at = 0 THEN 9999999999 ELSE expires_at END ASC",
+                (guild_id,),
+            ).fetchall()
+    now = time.time()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        exp = float(d.get("expires_at") or 0)
+        d["is_permanent"] = (exp <= 0)
+        d["seconds_left"] = max(0, int(exp - now)) if exp > 0 else -1
+        d["days_left"] = round(d["seconds_left"] / 86400.0, 1) if exp > 0 else -1
+        d["expires_str"] = (
+            "Vĩnh viễn" if exp <= 0
+            else datetime.fromtimestamp(exp, tz=VN_TZ).strftime("%H:%M %d/%m/%Y")
+        )
+        out.append(d)
+    return out
+
+
+def upsert_active_donate_role_record(
+    guild_id: int,
+    user_id: int,
+    role_id: int,
+    duration_days: int = 30,
+    stack_mode: str = "extend",
+    source_note: str = "",
+) -> Dict[str, Any]:
+    """Lưu hoặc gia hạn mốc thời gian của 1 Role Donate trong SQLite (duration_days=0 là vĩnh viễn)."""
+    init_fund_db()
+    now = time.time()
+    dur = max(0, min(3650, int(duration_days or 0)))
+    with get_db() as conn:
+        old = conn.execute(
+            "SELECT * FROM server_fund_active_roles WHERE guild_id = ? AND user_id = ? AND role_id = ?",
+            (guild_id, int(user_id), int(role_id)),
+        ).fetchone()
+        if dur == 0:
+            new_exp = 0.0
+        else:
+            old_exp = float(old["expires_at"] or 0) if old else 0.0
+            if old and old_exp == 0.0 and int(old["duration_days"] or 0) == 0:
+                # Đã có vĩnh viễn trước đó thì giữ vĩnh viễn
+                new_exp = 0.0
+            elif stack_mode == "extend" and old_exp > now:
+                new_exp = old_exp + dur * 86400.0
+            else:
+                new_exp = now + dur * 86400.0
+
+        conn.execute(
+            """
+            INSERT INTO server_fund_active_roles
+            (guild_id, user_id, role_id, granted_at, expires_at, duration_days, source_note)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id, user_id, role_id) DO UPDATE SET
+                granted_at = excluded.granted_at,
+                expires_at = excluded.expires_at,
+                duration_days = excluded.duration_days,
+                source_note = excluded.source_note
+            """,
+            (guild_id, int(user_id), int(role_id), now, new_exp, dur, str(source_note or "")[:120]),
+        )
+        conn.commit()
+    return {
+        "guild_id": guild_id,
+        "user_id": int(user_id),
+        "role_id": int(role_id),
+        "duration_days": dur,
+        "expires_at": new_exp,
+    }
+
+
+def delete_active_donate_role_record(guild_id: int, user_id: int, role_id: int) -> bool:
+    init_fund_db()
+    with get_db() as conn:
+        cur = conn.execute(
+            "DELETE FROM server_fund_active_roles WHERE guild_id = ? AND user_id = ? AND role_id = ?",
+            (guild_id, int(user_id), int(role_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def get_user_donate_total(guild_id: int, user_id: int) -> Tuple[int, int]:
@@ -439,8 +617,21 @@ def build_fund_board_embed(guild: Optional[discord.Guild]) -> discord.Embed:
     lines.append(total_line)
 
     if donate_role_id > 0:
-        role_hint = f"Role: <@&{donate_role_id}>" + (f" (từ `{format_vnd(min_role)}`)" if min_role > 0 else "")
+        dur_d = int(settings.get("role_duration_days") if settings.get("role_duration_days") is not None else 30)
+        dur_tag = f" · `{dur_d} ngày`" if dur_d > 0 else " · `Vĩnh viễn`"
+        role_hint = f"Role: <@&{donate_role_id}>" + (f" (từ `{format_vnd(min_role)}`)" if min_role > 0 else "") + dur_tag
         lines.append(role_hint)
+
+    tiers = get_donate_role_tiers(gid)
+    if tiers:
+        tier_lines = []
+        for t in tiers[:6]:
+            td = int(t.get("duration_days") or 0)
+            td_txt = f"`{td} ngày`" if td > 0 else "`Vĩnh viễn`"
+            tm = int(t.get("min_amount") or 0)
+            m_txt = f"từ `{format_vnd(tm)}`" if tm > 0 else "mọi mức"
+            tier_lines.append(f"· <@&{t['role_id']}> ({m_txt} · {td_txt})")
+        lines.append("\n".join(tier_lines))
 
     top_lines: List[str] = []
     for idx, d in enumerate(stats["top_donors"], 1):
@@ -473,6 +664,7 @@ def build_donation_log_embed(
     user_total: int,
     new_balance: int,
     role_granted: Optional[discord.Role] = None,
+    granted_roles_info: Optional[List[Dict[str, Any]]] = None,
     note: str = "",
 ) -> discord.Embed:
     ui_cfg = load_donate_ui_config()
@@ -485,7 +677,17 @@ def build_donation_log_embed(
         f"{who} · **`+{format_vnd(amount)}`**",
         f"Tích lũy: `{format_vnd(user_total)}` · Tổng quỹ: `{format_vnd(new_balance)}`",
     ]
-    if role_granted:
+    if granted_roles_info:
+        for gr in granted_roles_info:
+            r_obj = gr.get("role")
+            exp = float(gr.get("expires_at") or 0)
+            dur = int(gr.get("duration_days") or 0)
+            if r_obj:
+                if exp > 0:
+                    lines.append(f"Role: {r_obj.mention} · Hạn `{dur} ngày` (hết <t:{int(exp)}:R>)")
+                else:
+                    lines.append(f"Role: {r_obj.mention} · `Vĩnh viễn`")
+    elif role_granted:
         lines.append(f"Role: {role_granted.mention}")
     if note:
         lines.append(f"> {note[:140]}")
@@ -617,7 +819,13 @@ class DonatePanelMenu(ui.Select):
         role_id = int(settings.get("donate_role_id") or 0)
         min_amt = int(settings.get("min_role_amount") or 0)
         lines = [f"{interaction.user.mention} · **`{format_vnd(u_total)}`** ({u_cnt} lần)"]
-        if role_id:
+        active_roles = get_active_donate_roles(guild.id, interaction.user.id)
+        if active_roles:
+            for ar in active_roles:
+                exp = float(ar.get("expires_at") or 0)
+                exp_txt = f"hết hạn <t:{int(exp)}:R> (`{ar['expires_str']}`)" if exp > 0 else "`Vĩnh viễn`"
+                lines.append(f"Role: <@&{ar['role_id']}> — {exp_txt}")
+        elif role_id:
             has_r = any(r.id == role_id for r in getattr(interaction.user, "roles", []))
             if has_r:
                 lines.append(f"Role: <@&{role_id}> (Đã nhận)")
@@ -665,6 +873,118 @@ class ServerFund(commands.Cog):
 
     async def cog_load(self):
         self.bot.add_view(DonatePanelView(None))
+        if not self.auto_revoke_expired_donate_roles.is_running():
+            self.auto_revoke_expired_donate_roles.start()
+
+    def cog_unload(self):
+        if self.auto_revoke_expired_donate_roles.is_running():
+            self.auto_revoke_expired_donate_roles.cancel()
+
+    @tasks.loop(minutes=10)
+    async def auto_revoke_expired_donate_roles(self):
+        """Tự động thu hồi các Role Donate có thời hạn (30 ngày+) khi hết hạn."""
+        await self.bot.wait_until_ready()
+        now = time.time()
+        try:
+            with get_db() as conn:
+                expired_rows = conn.execute(
+                    "SELECT * FROM server_fund_active_roles WHERE expires_at > 0 AND expires_at <= ?",
+                    (now,),
+                ).fetchall()
+            for r in expired_rows:
+                gid = int(r["guild_id"])
+                uid = int(r["user_id"])
+                rid = int(r["role_id"])
+                guild = self.bot.get_guild(gid)
+                if guild:
+                    await self.revoke_timed_donate_role(guild, uid, rid, reason="Hết thời hạn Role Donate")
+                else:
+                    delete_active_donate_role_record(gid, uid, rid)
+        except Exception as e:
+            print(f"⚠️ [DONATE ROLE EXPIRE] Lỗi vòng lặp thu hồi role: {e}")
+
+    async def grant_timed_donate_role(
+        self,
+        guild: discord.Guild,
+        member: discord.Member,
+        role_id: int,
+        duration_days: int = 30,
+        stack_mode: str = "extend",
+        source_note: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Cấp 1 Role Donate kèm thời hạn cụ thể (duration_days=0 là vĩnh viễn) và ghi nhận SQLite."""
+        role = guild.get_role(int(role_id))
+        if not role:
+            return None
+        if role not in member.roles:
+            try:
+                await member.add_roles(role, reason=source_note or f"Donate Role ({duration_days}d)")
+            except Exception as e:
+                print(f"⚠️ [DONATE] Không cấp được Role {role.name}: {e}")
+                return None
+        rec = upsert_active_donate_role_record(
+            guild_id=guild.id,
+            user_id=member.id,
+            role_id=role.id,
+            duration_days=duration_days,
+            stack_mode=stack_mode,
+            source_note=source_note,
+        )
+        return {"role": role, **rec}
+
+    async def revoke_timed_donate_role(
+        self,
+        guild: discord.Guild,
+        user_id: int,
+        role_id: int,
+        reason: str = "Hết thời hạn Role Donate",
+    ) -> bool:
+        """Thu hồi Role Donate khi hết hạn (hoặc thu hồi thủ công trên Web) & báo log kênh."""
+        delete_active_donate_role_record(guild.id, user_id, role_id)
+        role = guild.get_role(int(role_id))
+        member = guild.get_member(int(user_id))
+        if not member:
+            try:
+                member = await guild.fetch_member(int(user_id))
+            except Exception:
+                member = None
+
+        removed = False
+        if member and role and role in member.roles:
+            try:
+                await member.remove_roles(role, reason=reason)
+                removed = True
+            except Exception as e:
+                print(f"⚠️ [DONATE] Không gỡ được Role {role.name} của {user_id}: {e}")
+
+        # Gửi thông báo gọn về kênh log Donate nếu có
+        settings = get_fund_settings(guild.id)
+        log_ch_id = int(settings.get("channel_id") or 0)
+        if log_ch_id and role:
+            log_ch = guild.get_channel(log_ch_id)
+            if log_ch:
+                try:
+                    emb = discord.Embed(
+                        title="⏳ Role Donate đã hết hạn",
+                        description=f"<@{user_id}> · Đã thu hồi {role.mention}\nLý do: `{reason}`",
+                        color=COLOR_LOWKEY,
+                        timestamp=datetime.now(VN_TZ),
+                    )
+                    await log_ch.send(embed=emb)
+                except Exception:
+                    pass
+        if removed and member and role:
+            try:
+                await member.send(
+                    embed=discord.Embed(
+                        title=f"⏳ Role Donate tại {guild.name} đã hết hạn",
+                        description=f"Role **{role.name}** của bạn đã hết thời hạn và được hệ thống thu hồi tự động. Cảm ơn bạn đã ủng hộ server!",
+                        color=COLOR_LOWKEY,
+                    )
+                )
+            except Exception:
+                pass
+        return removed
 
     async def create_donation_qr_embed(
         self,
@@ -769,24 +1089,63 @@ class ServerFund(commands.Cog):
             self._active_qr_msgs[code] = msg
         asyncio.create_task(self._expire_ephemeral_qr(msg, code, qr_minutes * 60))
 
-    async def _grant_donate_role(self, guild: discord.Guild, member: Optional[discord.Member], user_total: int) -> Optional[discord.Role]:
+    async def _grant_donate_roles(
+        self,
+        guild: discord.Guild,
+        member: Optional[discord.Member],
+        tx_amount: int,
+        user_total: int,
+    ) -> List[Dict[str, Any]]:
+        """Cấp Role Donate chính (có thời hạn) + các gói Role Donate đa mốc trong server_fund_role_tiers."""
         if not member:
-            return None
+            return []
         settings = get_fund_settings(guild.id)
-        role_id = int(settings.get("donate_role_id") or 0)
-        min_amt = int(settings.get("min_role_amount") or 0)
-        if not role_id or user_total < min_amt:
-            return None
-        role = guild.get_role(role_id)
-        if not role:
-            return None
-        if role not in member.roles:
-            try:
-                await member.add_roles(role, reason=f"Donate tích lũy {format_vnd(user_total)}")
-            except Exception as e:
-                print(f"⚠️ [DONATE] Không cấp được Role {role.name}: {e}")
-                return None
-        return role
+        granted: List[Dict[str, Any]] = []
+        seen_rids = set()
+
+        # 1. Các gói Role Donate đa mốc (ưu tiên gói có min_amount cao hơn khớp trước cho cùng 1 role)
+        tiers = sorted(get_donate_role_tiers(guild.id), key=lambda x: int(x.get("min_amount") or 0), reverse=True)
+        for t in tiers:
+            rid = int(t.get("role_id") or 0)
+            if not rid or rid in seen_rids:
+                continue
+            min_amt = int(t.get("min_amount") or 0)
+            match_by = str(t.get("match_by") or "single").lower()
+            check_val = user_total if match_by == "total" else tx_amount
+            if check_val >= min_amt:
+                dur_days = int(t.get("duration_days") if t.get("duration_days") is not None else 30)
+                s_mode = str(t.get("stack_mode") or "extend").lower()
+                res = await self.grant_timed_donate_role(
+                    guild,
+                    member,
+                    role_id=rid,
+                    duration_days=dur_days,
+                    stack_mode=s_mode,
+                    source_note=f"Gói Donate ({format_vnd(tx_amount)} / tổng {format_vnd(user_total)})",
+                )
+                if res:
+                    granted.append(res)
+                    seen_rids.add(rid)
+
+        # 2. Role Donate mặc định trong server_fund_settings
+        primary_rid = int(settings.get("donate_role_id") or 0)
+        primary_min = int(settings.get("min_role_amount") or 0)
+        if primary_rid and primary_rid not in seen_rids and user_total >= primary_min:
+            dur_days = int(settings.get("role_duration_days") if settings.get("role_duration_days") is not None else 30)
+            s_mode = str(settings.get("role_stack_mode") or "extend").lower()
+            res = await self.grant_timed_donate_role(
+                guild,
+                member,
+                role_id=primary_rid,
+                duration_days=dur_days,
+                stack_mode=s_mode,
+                source_note=f"Donate tích lũy {format_vnd(user_total)}",
+            )
+            if res:
+                granted.append(res)
+                seen_rids.add(primary_rid)
+
+        return granted
 
     async def update_live_board(self, guild_id: int) -> bool:
         settings = get_fund_settings(guild_id)
@@ -863,7 +1222,8 @@ class ServerFund(commands.Cog):
         if user_total == 0:
             user_total = amount
         stats = get_fund_stats(guild.id)
-        role_granted = await self._grant_donate_role(guild, member, user_total)
+        granted_roles_info = await self._grant_donate_roles(guild, member, tx_amount=amount, user_total=user_total)
+        role_granted = granted_roles_info[0]["role"] if granted_roles_info else None
 
         settings = get_fund_settings(guild.id)
         log_ch_id = int(settings.get("channel_id") or 0)
@@ -883,6 +1243,7 @@ class ServerFund(commands.Cog):
                 user_total=user_total,
                 new_balance=stats["current_balance"],
                 role_granted=role_granted,
+                granted_roles_info=granted_roles_info,
                 note=user_note,
             )
             try:
@@ -894,7 +1255,7 @@ class ServerFund(commands.Cog):
         return {
             "user_total": user_total,
             "new_balance": stats["current_balance"],
-            "role_granted": role_granted.name if role_granted else "",
+            "role_granted": ", ".join(gr["role"].name for gr in granted_roles_info if gr.get("role")),
         }
 
     async def process_incoming_bank_tx(self, amt: int, desc: str, tx: dict) -> bool:
@@ -1029,16 +1390,49 @@ class ServerFund(commands.Cog):
         await ctx.reply(f"Đã đặt kênh log Donate: {channel.mention}.")
 
     @cmd_donate.command(name="role")
-    async def cmd_donate_role(self, ctx: commands.Context, role: discord.Role, min_amount: str = "0"):
+    async def cmd_donate_role(self, ctx: commands.Context, role: discord.Role, min_amount: str = "0", duration_days: int = 30):
+        """Cài Role Donate mặc định + mức tối thiểu + số ngày (0 = vĩnh viễn): .donate role @Role 50k 30"""
         if not is_fund_manager(ctx.author):
             return await ctx.reply("Chỉ Admin / Owner.", delete_after=6)
         try:
             min_val = parse_smart_amount(min_amount) if min_amount != "0" else 0
         except Exception:
             min_val = 0
-        update_fund_settings(ctx.guild.id, donate_role_id=role.id, min_role_amount=min_val)
+        dur = max(0, min(3650, int(duration_days if duration_days is not None else 30)))
+        update_fund_settings(ctx.guild.id, donate_role_id=role.id, min_role_amount=min_val, role_duration_days=dur)
         await self.update_live_board(ctx.guild.id)
-        await ctx.reply(f"Role Donate: {role.mention} (từ `{format_vnd(min_val)}`).")
+        dur_txt = f"`{dur} ngày`" if dur > 0 else "`Vĩnh viễn`"
+        await ctx.reply(f"Role Donate: {role.mention} (từ `{format_vnd(min_val)}` · Thời hạn: {dur_txt}).")
+
+    @cmd_donate.command(name="roles", aliases=["dsrole", "roledonate"])
+    async def cmd_donate_roles_list(self, ctx: commands.Context):
+        """Xem danh sách thành viên đang giữ Role Donate có thời hạn."""
+        if not is_fund_manager(ctx.author):
+            return await ctx.reply("Chỉ Admin / Owner.", delete_after=6)
+        rows = get_active_donate_roles(ctx.guild.id)
+        if not rows:
+            return await ctx.reply("📭 Hiện chưa có thành viên nào giữ Role Donate có thời hạn.")
+        lines = []
+        for idx, r in enumerate(rows[:25], 1):
+            exp = float(r.get("expires_at") or 0)
+            exp_txt = f"<t:{int(exp)}:R> (`{r['expires_str']}`)" if exp > 0 else "`Vĩnh viễn`"
+            lines.append(f"`{idx}.` <@{r['user_id']}> · <@&{r['role_id']}> — {exp_txt}")
+        await ctx.reply(embed=discord.Embed(title=f"⏳ Role Donate đang hiệu lực ({len(rows)})", description="\n".join(lines), color=COLOR_LOWKEY))
+
+    @cmd_donate.command(name="extend", aliases=["giahanrole", "caprole"])
+    async def cmd_donate_extend(self, ctx: commands.Context, member: discord.Member, role: discord.Role, days: int = 30):
+        """Cấp hoặc cộng thêm số ngày cho Role Donate: .donate extend @user @Role 30"""
+        if not is_fund_manager(ctx.author):
+            return await ctx.reply("Chỉ Admin / Owner.", delete_after=6)
+        dur = max(0, min(3650, int(days)))
+        res = await self.grant_timed_donate_role(
+            ctx.guild, member, role.id, duration_days=dur, stack_mode="extend", source_note=f"Cấp/gia hạn bởi {ctx.author.name}"
+        )
+        if not res:
+            return await ctx.reply("❌ Không thể cấp Role này (kiểm tra thứ bậc Role của Bot).")
+        exp = float(res.get("expires_at") or 0)
+        exp_txt = f"<t:{int(exp)}:F> (<t:{int(exp)}:R>)" if exp > 0 else "`Vĩnh viễn`"
+        await ctx.reply(f"✅ Đã cấp/gia hạn {role.mention} cho {member.mention} · Hạn: {exp_txt}.")
 
     @cmd_donate.command(name="add", aliases=["cong"])
     async def cmd_donate_add(self, ctx: commands.Context, amount_str: str, member: discord.Member, *, note: str = ""):

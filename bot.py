@@ -963,6 +963,9 @@ bot.mk_helpers = {
     "StorePriceListView": lambda guild=None: StorePriceListView(guild),
     "load_giveaway_config": lambda: load_giveaway_config(),
     "save_giveaway_config": lambda cfg: save_giveaway_config(cfg),
+    "load_giveaway_odds": lambda guild_id: load_giveaway_odds(guild_id),
+    "save_giveaway_odds": lambda guild_id, raw: save_giveaway_odds(guild_id, raw),
+    "finish_giveaway": lambda message_id: finish_giveaway(message_id),
     "build_giveaway_embed": lambda *args, **kwargs: build_giveaway_embed(*args, **kwargs),
     "GiveawayView": lambda guild=None: GiveawayView(guild),
     "parse_time_duration": lambda t: parse_time_duration(t),
@@ -1250,6 +1253,7 @@ DEFAULT_COMMAND_LEVELS = {
     "gstart": 3, "giveaway": 3,
     "gend": 3,
     "greroll": 3,
+    "gboost": 4, "giveawayodds": 4, "cocauga": 4, "tilega": 4,
     "ban": 3,
     "unban": 3,
     "addrole": 3,
@@ -5729,8 +5733,216 @@ class GiveawayView(ui.View):
             pass
 
 
+GIVEAWAY_ODDS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "giveaway_odds.json")
+
+
+def _load_all_giveaway_odds() -> Dict[str, Any]:
+    try:
+        with open(GIVEAWAY_ODDS_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return {}
+
+
+def _save_all_giveaway_odds(data: Dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(GIVEAWAY_ODDS_FILE), exist_ok=True)
+    tmp = GIVEAWAY_ODDS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, GIVEAWAY_ODDS_FILE)
+
+
+def load_giveaway_odds(guild_id: int) -> Dict[str, Any]:
+    """Đọc cấu hình cơ cấu / tăng tỉ lệ trúng Giveaway theo Role hoặc Người chơi."""
+    all_d = _load_all_giveaway_odds()
+    raw = all_d.get(str(guild_id))
+    cfg = {"enabled": True, "stack_mode": "sum", "rules": []}
+    if isinstance(raw, dict):
+        cfg["enabled"] = bool(raw.get("enabled", True))
+        sm = str(raw.get("stack_mode") or "sum").strip().lower()
+        cfg["stack_mode"] = sm if sm in ("sum", "max") else "sum"
+        if isinstance(raw.get("rules"), list):
+            cfg["rules"] = raw["rules"]
+    return cfg
+
+
+def save_giveaway_odds(guild_id: int, raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Chuẩn hóa và lưu cấu hình tỉ lệ Giveaway cho từng server."""
+    sm = str(raw.get("stack_mode") or "sum").strip().lower()
+    if sm not in ("sum", "max"):
+        sm = "sum"
+    clean_rules: List[Dict[str, Any]] = []
+    for r in (raw.get("rules") or [])[:50]:
+        if not isinstance(r, dict):
+            continue
+        ttype = str(r.get("target_type") or "role").strip().lower()
+        if ttype not in ("role", "user"):
+            continue
+        tid = re.sub(r"\D+", "", str(r.get("target_id") or ""))
+        if not tid:
+            continue
+        mode = str(r.get("mode") or "boost").strip().lower()
+        if mode not in ("boost", "chance"):
+            mode = "boost"
+        try:
+            pct = float(r.get("percent") if r.get("percent") is not None else 50)
+        except Exception:
+            pct = 50.0
+        if mode == "chance":
+            pct = max(0.0, min(100.0, pct))
+        else:
+            pct = max(-100.0, min(10000.0, pct))
+        gw_id = re.sub(r"\D+", "", str(r.get("giveaway_id") or "0")) or "0"
+        note = str(r.get("note") or "").strip()[:80]
+        clean_rules.append({
+            "target_type": ttype,
+            "target_id": tid,
+            "mode": mode,
+            "percent": round(pct, 2),
+            "giveaway_id": gw_id,
+            "note": note,
+        })
+    saved = {
+        "enabled": bool(raw.get("enabled", True)),
+        "stack_mode": sm,
+        "rules": clean_rules,
+    }
+    all_d = _load_all_giveaway_odds()
+    all_d[str(guild_id)] = saved
+    _save_all_giveaway_odds(all_d)
+    return saved
+
+
+def _weighted_pick_one(items: List[Tuple[int, float]]) -> int:
+    total = sum(max(0.0, w) for _, w in items)
+    if total <= 0:
+        return random.choice([uid for uid, _ in items])
+    r = random.uniform(0.0, total)
+    acc = 0.0
+    for uid, w in items:
+        acc += max(0.0, w)
+        if r <= acc:
+            return uid
+    return items[-1][0]
+
+
+def pick_weighted_giveaway_winners(
+    guild: Optional[discord.Guild],
+    candidate_ids: List[int],
+    num_picks: int,
+    message_id: int = 0,
+    odds_cfg: Optional[Dict[str, Any]] = None,
+    member_roles_map: Optional[Dict[int, set]] = None,
+) -> List[int]:
+    """
+    Chọn người chiến thắng Giveaway KHÔNG TRÙNG LẶP theo cơ cấu tỉ lệ (Role & User):
+    - mode = 'boost' : cộng thêm +X% vào trọng số cơ bản 100 (VD: +100% = x2 vé, +200% = x3 vé, -100% = 0 vé).
+    - mode = 'chance': ấn định trực tiếp xác suất trúng X% (VD: 80% trúng hoặc 100% chắc chắn trúng nếu tham gia).
+    """
+    if num_picks <= 0 or not candidate_ids:
+        return []
+    unique_cands = list(dict.fromkeys(int(u) for u in candidate_ids))
+    num_picks = min(num_picks, len(unique_cands))
+
+    cfg = odds_cfg if odds_cfg is not None else (load_giveaway_odds(guild.id) if guild else {"enabled": False, "rules": []})
+    rules = cfg.get("rules") or []
+    if not cfg.get("enabled", True) or not rules:
+        return random.sample(unique_cands, num_picks)
+
+    mid_str = str(message_id or 0)
+    active_rules = [
+        r for r in rules
+        if str(r.get("giveaway_id") or "0") in ("", "0", mid_str)
+    ]
+    if not active_rules:
+        return random.sample(unique_cands, num_picks)
+
+    stack_mode = str(cfg.get("stack_mode") or "sum").lower()
+    user_profiles: Dict[int, Tuple[float, float]] = {}  # uid -> (weight, target_chance_pct)
+
+    for uid in unique_cands:
+        if member_roles_map is not None:
+            role_ids = {str(x) for x in member_roles_map.get(uid, set())}
+        elif guild is not None:
+            mem = guild.get_member(uid)
+            role_ids = {str(r.id) for r in getattr(mem, "roles", [])} if mem else set()
+        else:
+            role_ids = set()
+
+        boost_vals: List[float] = []
+        chance_vals: List[float] = []
+        uid_str = str(uid)
+
+        for r in active_rules:
+            ttype = r.get("target_type")
+            tid = str(r.get("target_id") or "")
+            matched = (ttype == "user" and tid == uid_str) or (ttype == "role" and tid in role_ids)
+            if not matched:
+                continue
+            pct = float(r.get("percent") or 0.0)
+            if r.get("mode") == "chance":
+                chance_vals.append(max(0.0, min(100.0, pct)))
+            else:
+                boost_vals.append(pct)
+
+        if boost_vals:
+            if any(v <= -100.0 for v in boost_vals):
+                eff_boost = -100.0
+            elif stack_mode == "max":
+                eff_boost = max(boost_vals)
+            else:
+                eff_boost = sum(boost_vals)
+        else:
+            eff_boost = 0.0
+
+        weight = max(0.0, 100.0 + eff_boost)
+        target_chance = max(chance_vals) if chance_vals else 0.0
+        user_profiles[uid] = (weight, target_chance)
+
+    remaining = list(unique_cands)
+    winners: List[int] = []
+
+    for _ in range(num_picks):
+        if not remaining:
+            break
+
+        # 1. Ưu tiên nhóm ấn định 100% trúng (chắc chắn trúng nếu có tham gia)
+        guaranteed = [u for u in remaining if user_profiles[u][1] >= 100.0]
+        if guaranteed:
+            picked = random.choice(guaranteed)
+            winners.append(picked)
+            remaining.remove(picked)
+            continue
+
+        # 2. Tách nhóm ấn định xác suất (0 < chance < 100) và nhóm thường/boost trọng số
+        target_grp = [(u, user_profiles[u][1]) for u in remaining if 0.0 < user_profiles[u][1] < 100.0]
+        regular_grp = [(u, user_profiles[u][0]) for u in remaining if user_profiles[u][1] <= 0.0 and user_profiles[u][0] > 0.0]
+
+        if target_grp and regular_grp:
+            sum_target_pct = sum(p for _, p in target_grp)
+            p_target = min(0.99, sum_target_pct / 100.0)
+            if random.random() < p_target:
+                picked = _weighted_pick_one(target_grp)
+            else:
+                picked = _weighted_pick_one(regular_grp)
+        elif target_grp:
+            picked = _weighted_pick_one(target_grp)
+        elif regular_grp:
+            picked = _weighted_pick_one(regular_grp)
+        else:
+            picked = random.choice(remaining)
+
+        winners.append(picked)
+        remaining.remove(picked)
+
+    return winners
+
+
 async def finish_giveaway(message_id: int):
-    """Kết thúc giveaway, chọn người chiến thắng KHÔNG TRÙNG LẶP và lưu danh sách đã trúng vào DB."""
+    """Kết thúc giveaway, chọn người chiến thắng KHÔNG TRÙNG LẶP (áp dụng cơ cấu tỉ lệ Role/User nếu có)."""
     with get_db() as conn:
         gw = conn.execute("SELECT * FROM giveaways WHERE message_id = ?", (message_id,)).fetchone()
         if not gw or gw["is_ended"]:
@@ -5739,7 +5951,12 @@ async def finish_giveaway(message_id: int):
         candidate_ids = list(dict.fromkeys(r["user_id"] for r in entries))
         winners_count = max(1, int(gw["winners_count"] or 1))
         num_picks = min(len(candidate_ids), winners_count)
-        winner_ids = random.sample(candidate_ids, num_picks) if num_picks > 0 else []
+        guild_obj = bot.get_guild(gw["guild_id"])
+        winner_ids = (
+            pick_weighted_giveaway_winners(guild_obj, candidate_ids, num_picks, message_id=message_id)
+            if num_picks > 0
+            else []
+        )
 
         conn.execute(
             "UPDATE giveaways SET is_ended = 1, winner_ids = ? WHERE message_id = ?",
@@ -7987,6 +8204,7 @@ async def cmd_steal(ctx: commands.Context, *, emojis_input: str = ""):
         await ctx.send(embed=embed)
 
 
+
 @cmd_steal.error
 async def cmd_steal_error(ctx: commands.Context, error):
     if isinstance(error, commands.MissingPermissions):
@@ -9157,6 +9375,7 @@ async def cmd_testbill(ctx: commands.Context, amount_str: str = "50k", *, transf
     await ctx.send(embed=embed)
 
 
+
 # =============================================================================
 # X. TÍNH NĂNG TICKET V2, KHO STOCK, GIVEAWAY, ECONOMY & MENU TRỢ GIÚP
 # =============================================================================
@@ -9212,6 +9431,7 @@ async def cmd_rename(ctx: commands.Context, *, new_name: str = None):
             timestamp=datetime.now(VN_TZ),
         )
         await ctx.send(embed=embed)
+
     except discord.HTTPException as e:
         if getattr(e, "status", None) == 429:
             await ctx.reply(
@@ -9623,6 +9843,7 @@ async def cmd_sellstock(ctx: commands.Context, target: str, customer: discord.Me
         timestamp=now,
     )
     await ctx.send(embed=embed)
+
     await check_and_upgrade_vip_role(guild, customer, notify_channel=ctx.channel)
 
 
@@ -9855,7 +10076,7 @@ async def cmd_greroll(ctx: commands.Context, arg1: Optional[int] = None, arg2: O
         )
 
     pick_count = min(reroll_count, len(eligible_ids))
-    new_winners = random.sample(eligible_ids, pick_count)
+    new_winners = pick_weighted_giveaway_winners(ctx.guild, eligible_ids, pick_count, message_id=mid)
     updated_all_winners = already_won_ids + new_winners
 
     with get_db() as conn:
@@ -9895,6 +10116,88 @@ async def cmd_greroll(ctx: commands.Context, arg1: Optional[int] = None, arg2: O
         timestamp=datetime.now(VN_TZ),
     )
     await ctx.send(content=f"{e_head} Reroll chúc mừng {winner_mentions}!", embed=embed)
+
+@bot.command(name="gboost", aliases=["giveawayodds", "cocauga", "tilega"])
+async def cmd_gboost(ctx: commands.Context, action: str = "list", target: str = "", percent: str = "", mode: str = "boost"):
+    """
+    Cơ cấu / tăng tỉ lệ trúng Giveaway riêng tư cho Role hoặc Người chơi (Chỉ Owner):
+      .gboost list
+      .gboost role @Role 100 [boost|chance]
+      .gboost user @User 80 [chance|boost]
+      .gboost del <số_thứ_tự>
+      .gboost clear
+    """
+    if get_user_perm_level(ctx.author) < 4:
+        return
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+
+    act = (action or "list").strip().lower()
+    cfg = load_giveaway_odds(ctx.guild.id)
+
+    if act in ("clear", "reset"):
+        save_giveaway_odds(ctx.guild.id, {**cfg, "rules": []})
+        return await ctx.author.send(f"🗑️ Đã xóa toàn bộ luật cơ cấu Giveaway của server **{ctx.guild.name}**.")
+
+    if act in ("del", "remove", "xoa"):
+        if not target.isdigit():
+            return await ctx.author.send("📌 Cú pháp: `.gboost del <số_thứ_tự>` (xem số bằng `.gboost list`).")
+        idx = int(target) - 1
+        rules = list(cfg.get("rules") or [])
+        if 0 <= idx < len(rules):
+            removed = rules.pop(idx)
+            save_giveaway_odds(ctx.guild.id, {**cfg, "rules": rules})
+            return await ctx.author.send(f"🗑️ Đã xóa luật #{idx + 1} (`{removed['target_type']} {removed['target_id']}`).")
+        return await ctx.author.send("⚠️ Không tìm thấy số thứ tự luật này.")
+
+    if act in ("role", "user"):
+        tid = re.sub(r"\D+", "", target or "")
+        pct_raw = re.sub(r"[^0-9.\-+]", "", percent or "")
+        if not tid or not pct_raw:
+            return await ctx.author.send(
+                "📌 Cú pháp:\n"
+                "• `.gboost role @Role 100 boost` *(tăng +100% = x2 tỉ lệ)*\n"
+                "• `.gboost user @User 80 chance` *(ấn định 80% cơ hội trúng; 100 = chắc chắn trúng)*"
+            )
+        m = mode.strip().lower()
+        if m not in ("boost", "chance"):
+            m = "chance" if act == "user" else "boost"
+        rules = list(cfg.get("rules") or [])
+        rules.append({
+            "target_type": act,
+            "target_id": tid,
+            "mode": m,
+            "percent": float(pct_raw),
+            "giveaway_id": "0",
+            "note": f"Thêm qua lệnh bởi {ctx.author.name}",
+        })
+        saved = save_giveaway_odds(ctx.guild.id, {**cfg, "enabled": True, "rules": rules})
+        label = f"<@&{tid}>" if act == "role" else f"<@{tid}>"
+        m_txt = f"Ấn định `{pct_raw}%` trúng" if m == "chance" else f"Tăng trọng số `+{pct_raw}%`"
+        return await ctx.author.send(f"✅ Đã lưu cơ cấu Giveaway cho {label}: **{m_txt}** (Tổng: `{len(saved['rules'])}` luật).")
+
+    # Mặc định: gửi danh sách luật qua DM riêng tư cho Owner
+    rules = cfg.get("rules") or []
+    if not rules:
+        return await ctx.author.send(
+            f"📭 Server **{ctx.guild.name}** chưa cài luật tăng tỉ lệ Giveaway nào.\n"
+            "Dùng Web Dashboard → **Kênh & Log → Giveaway** hoặc `.gboost role @Role 100 boost` / `.gboost user @User 80 chance`."
+        )
+    lines = []
+    for i, r in enumerate(rules, 1):
+        lbl = f"<@&{r['target_id']}>" if r["target_type"] == "role" else f"<@{r['target_id']}>"
+        m_txt = f"Ấn định **{r['percent']}%** trúng" if r["mode"] == "chance" else f"Trọng số **+{r['percent']}%**"
+        gw_scope = "Tất cả GA" if str(r.get("giveaway_id") or "0") == "0" else f"GA `{r['giveaway_id']}`"
+        lines.append(f"`{i}.` {lbl} — {m_txt} · _{gw_scope}_")
+    await ctx.author.send(
+        embed=discord.Embed(
+            title=f"🎯 Cơ cấu tỉ lệ Giveaway · {ctx.guild.name}",
+            description="\n".join(lines),
+            color=COLOR_STORE,
+        )
+    )
 
 
 @bot.command(name="gconfig", aliases=["setgiveaway", "giveawayconfig"])
@@ -10178,6 +10481,7 @@ async def cmd_pay(ctx: commands.Context, receiver: discord.Member, amount_str: s
         timestamp=datetime.now(VN_TZ),
     )
     await ctx.send(embed=embed)
+
 
 
 @bot.command(name="congtien", aliases=["congxu", "addxu"])

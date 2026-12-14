@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.5.0] — 2026-12-14 20:26:10
+- **Release**: `v1.5.0 — Them-role-donate-co-thoi-han-30 (2026-12-14)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.4.0`)
+- **Summary**: Them Role Donate co thoi han 30 ngay+ da moc tu dong thu hoi va he thong co cau tang ti le trung Giveaway theo Role va Nguoi choi
+- **Diff Stat**: `5 files changed, 1158 insertions(+), 39 deletions(-)`
+- **Key Files**:
+- ~ `bot.py` (modified)
+- ~ `cogs/server_fund.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `core_services.py` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.4.0] — 2026-12-14 20:14:34
 - **Release**: `v1.4.0 — Fix-gemini-http-403-voi-ai-fallback (2026-12-14)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.3.2`)

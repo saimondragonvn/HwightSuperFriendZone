@@ -1189,11 +1189,34 @@ async def h_donate_get(request: web.Request):
     stats["top_donors"] = top_donors
     stats["recent_donations"] = recent_donations
 
+    role_tiers = []
+    for t in sf.get_donate_role_tiers(g.id):
+        it = dict(t)
+        it["guild_id"] = str(it.get("guild_id") or 0)
+        it["role_id"] = str(it.get("role_id") or 0)
+        role_tiers.append(it)
+
+    active_roles = []
+    for ar in sf.get_active_donate_roles(g.id):
+        it = dict(ar)
+        uid_int = int(it.get("user_id") or 0)
+        rid_int = int(it.get("role_id") or 0)
+        mem = g.get_member(uid_int) if uid_int else None
+        rol = g.get_role(rid_int) if rid_int else None
+        it["guild_id"] = str(it.get("guild_id") or 0)
+        it["user_id"] = str(uid_int)
+        it["role_id"] = str(rid_int)
+        it["user_name"] = mem.display_name if mem else f"ID {uid_int}"
+        it["role_name"] = rol.name if rol else f"Role {rid_int}"
+        active_roles.append(it)
+
     return web.json_response({
         "ok": True,
         "settings": safe_settings,
         "ui": ui_cfg,
         "stats": stats,
+        "role_tiers": role_tiers,
+        "active_roles": active_roles,
     })
 
 
@@ -1219,6 +1242,14 @@ async def h_donate_save(request: web.Request):
                     upd[num_key] = max(0, int(st_in.get(num_key) or 0))
                 except Exception:
                     upd[num_key] = 0
+        if "role_duration_days" in st_in:
+            try:
+                upd["role_duration_days"] = max(0, min(3650, int(st_in.get("role_duration_days") if st_in.get("role_duration_days") is not None else 30)))
+            except Exception:
+                upd["role_duration_days"] = 30
+        if "role_stack_mode" in st_in:
+            sm = str(st_in.get("role_stack_mode") or "extend").strip().lower()
+            upd["role_stack_mode"] = sm if sm in ("extend", "reset") else "extend"
         if "qr_minutes" in st_in:
             try:
                 upd["qr_minutes"] = max(1, min(60, int(st_in.get("qr_minutes") or 10)))
@@ -1238,6 +1269,9 @@ async def h_donate_save(request: web.Request):
         if upd:
             sf.update_fund_settings(g.id, **upd)
 
+    if isinstance(body.get("role_tiers"), list):
+        sf.save_donate_role_tiers(g.id, body["role_tiers"])
+
     ui_in = body.get("ui") or {}
     if isinstance(ui_in, dict) and ui_in:
         sf.save_donate_ui_config(ui_in)
@@ -1251,6 +1285,59 @@ async def h_donate_save(request: web.Request):
             board_updated = False
 
     return web.json_response({"ok": True, "board_updated": board_updated})
+
+
+async def h_donate_role_grant(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    fund_cog = bot.get_cog("ServerFund")
+    if not fund_cog:
+        return _err("Module Donate (ServerFund) chưa bật")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    uid_raw = re.sub(r"\D+", "", str(body.get("user_id") or ""))
+    rid_raw = re.sub(r"\D+", "", str(body.get("role_id") or ""))
+    if not uid_raw or not rid_raw:
+        return _err("Thiếu User ID hoặc Role")
+    try:
+        dur = max(0, min(3650, int(body.get("duration_days") if body.get("duration_days") is not None else 30)))
+    except Exception:
+        dur = 30
+    sm = str(body.get("stack_mode") or "extend").strip().lower()
+    if sm not in ("extend", "reset"):
+        sm = "extend"
+    mem = g.get_member(int(uid_raw))
+    if not mem:
+        try:
+            mem = await g.fetch_member(int(uid_raw))
+        except Exception:
+            return _err("Không tìm thấy thành viên trong server")
+    res = await fund_cog.grant_timed_donate_role(
+        g, mem, int(rid_raw), duration_days=dur, stack_mode=sm, source_note="Cấp/gia hạn từ Web Dashboard"
+    )
+    if not res:
+        return _err("Không thể cấp Role này (kiểm tra thứ bậc Role Bot)")
+    return web.json_response({"ok": True, "expires_at": res.get("expires_at", 0), "duration_days": dur})
+
+
+async def h_donate_role_revoke(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    fund_cog = bot.get_cog("ServerFund")
+    if not fund_cog:
+        return _err("Module Donate (ServerFund) chưa bật")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    uid_raw = re.sub(r"\D+", "", str(body.get("user_id") or ""))
+    rid_raw = re.sub(r"\D+", "", str(body.get("role_id") or ""))
+    if not uid_raw or not rid_raw:
+        return _err("Thiếu User ID hoặc Role")
+    await fund_cog.revoke_timed_donate_role(g, int(uid_raw), int(rid_raw), reason="Thu hồi thủ công trên Web Dashboard")
+    return web.json_response({"ok": True})
 
 
 async def h_donate_send_panel(request: web.Request):
@@ -2804,6 +2891,77 @@ async def h_giveaway_config_put(request: web.Request):
     return web.json_response({"ok": True, "config": cfg})
 
 
+async def h_giveaway_odds_get(request: web.Request):
+    g = _guild(request)
+    h = _helpers(_bot(request))
+    load_odds = h.get("load_giveaway_odds")
+    odds = load_odds(g.id) if load_odds else {"enabled": True, "stack_mode": "sum", "rules": []}
+
+    members = [
+        {"id": str(m.id), "display_name": m.display_name, "username": m.name}
+        for m in sorted((x for x in getattr(g, "members", []) if not getattr(x, "bot", False)), key=lambda x: x.display_name.lower())[:400]
+    ]
+    active_gws = []
+    try:
+        with h["get_db"]() as conn:
+            rows = conn.execute(
+                """
+                SELECT g.message_id, g.channel_id, g.prize, g.winners_count, g.end_time, g.is_ended,
+                       (SELECT COUNT(DISTINCT user_id) FROM giveaway_entries e WHERE e.message_id = g.message_id) AS entries
+                FROM giveaways g
+                WHERE g.guild_id = ?
+                ORDER BY g.is_ended ASC, g.end_time DESC
+                LIMIT 15
+                """,
+                (g.id,),
+            ).fetchall()
+            for r in rows:
+                active_gws.append({
+                    "message_id": str(r["message_id"]),
+                    "channel_id": str(r["channel_id"]),
+                    "prize": str(r["prize"] or ""),
+                    "winners_count": int(r["winners_count"] or 1),
+                    "end_time": int(r["end_time"] or 0),
+                    "is_ended": bool(r["is_ended"]),
+                    "entries": int(r["entries"] or 0),
+                })
+    except Exception as e:
+        print(f"⚠️ [Dashboard GiveawayOdds] Lỗi đọc giveaways: {e}")
+
+    return web.json_response({"ok": True, "odds": odds, "members": members, "giveaways": active_gws})
+
+
+async def h_giveaway_odds_put(request: web.Request):
+    g = _guild(request)
+    h = _helpers(_bot(request))
+    save_odds = h.get("save_giveaway_odds")
+    if not save_odds:
+        return _err("Chức năng cơ cấu tỉ lệ Giveaway chưa sẵn sàng")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    saved = save_odds(g.id, body)
+    return web.json_response({"ok": True, "odds": saved})
+
+
+async def h_giveaway_end_now(request: web.Request):
+    _guild(request)
+    h = _helpers(_bot(request))
+    fn = h.get("finish_giveaway")
+    if not fn:
+        return _err("Chưa sẵn sàng")
+    try:
+        body = await request.json()
+        mid = int(str(body.get("message_id") or "0"))
+    except Exception:
+        return _err("Message ID không hợp lệ")
+    if not mid:
+        return _err("Thiếu Message ID Giveaway")
+    await fn(mid)
+    return web.json_response({"ok": True})
+
+
 async def h_giveaway_start(request: web.Request):
     bot = _bot(request)
     h = _helpers(bot)
@@ -2867,11 +3025,13 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_post("/api/sepay/test", h_sepay_test)
     r.add_post("/api/guild/{gid}/pending/{pid}/status", h_pending_status)
 
-    # Donate Accumulation (10m QR + Panel + Menu + Role)
+    # Donate Accumulation (10m QR + Panel + Menu + Timed Roles)
     r.add_get("/api/guild/{gid}/donate", h_donate_get)
     r.add_post("/api/guild/{gid}/donate", h_donate_save)
     r.add_post("/api/guild/{gid}/donate/send-panel", h_donate_send_panel)
     r.add_post("/api/guild/{gid}/donate/manual", h_donate_manual)
+    r.add_post("/api/guild/{gid}/donate/role-grant", h_donate_role_grant)
+    r.add_post("/api/guild/{gid}/donate/role-revoke", h_donate_role_revoke)
     r.add_delete("/api/guild/{gid}/donate/{did}", h_donate_delete)
 
     # Top Spending / VIP Leaderboard Restore & Management
@@ -2953,6 +3113,9 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_get("/api/giveaway-config", h_giveaway_config_get)
     r.add_put("/api/giveaway-config", h_giveaway_config_put)
     r.add_post("/api/giveaway/start", h_giveaway_start)
+    r.add_get("/api/guild/{gid}/giveaway-odds", h_giveaway_odds_get)
+    r.add_put("/api/guild/{gid}/giveaway-odds", h_giveaway_odds_put)
+    r.add_post("/api/guild/{gid}/giveaway-end", h_giveaway_end_now)
     r.add_get("/api/words", h_words_get)
     r.add_put("/api/words", h_words_put)
 

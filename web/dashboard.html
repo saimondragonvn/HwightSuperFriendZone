@@ -763,15 +763,65 @@ async function pgDonate(v){
     log_title:'Donate mới', log_emoji:'', qr_title:'VietQR Donate · {minutes}p'
   }, d.ui || {});
   const stats = d.stats || {total_donated:0, donation_count:0, current_balance:0, top_donors:[], recent_donations:[]};
+  const roleTiers = Array.isArray(d.role_tiers) ? d.role_tiers.map(x=>({...x})) : [];
+  const activeRoles = Array.isArray(d.active_roles) ? d.active_roles : [];
 
-  // --- Controls: Kênh, Role & QR ---
+  // --- Controls: Kênh, Role & Thời hạn (30 ngày+) & QR ---
   const chBoard = chanSelect(st.board_channel_id, {none:'— Chọn kênh đặt Panel —'});
   const chLog = chanSelect(st.channel_id, {none:'— Chọn kênh Log thông báo —'});
   const roleSel = roleSelect(st.donate_role_id, {none:'— Không cấp Role —'});
   const inMinRole = el('input',{type:'number',class:'mono',min:'0',placeholder:'0 = bất kỳ số tiền',value:String(st.min_role_amount||0)});
+  const inRoleDays = el('input',{type:'number',class:'mono',min:'0',max:'3650',placeholder:'30 (0 = vĩnh viễn)',value:String(st.role_duration_days ?? 30)});
+  const selRoleStack = el('select',{},
+    el('option',{value:'extend'},'Cộng dồn ngày khi donate tiếp'),
+    el('option',{value:'reset'},'Đặt lại hạn mới từ ngày bank')
+  );
+  selRoleStack.value = st.role_stack_mode || 'extend';
   const inGoal = el('input',{type:'number',class:'mono',min:'0',placeholder:'0 = ẩn thanh tiến độ',value:String(st.goal_amount||0)});
   const inPrefix = el('input',{type:'text',class:'mono',placeholder:'DONATE',value:st.memo_prefix||'DONATE'});
   const inMinutes = el('input',{type:'number',class:'mono',min:'1',max:'60',value:String(st.qr_minutes||10)});
+
+  // --- Multi-Tier Timed Donate Roles Editor ---
+  const tiersBox = el('div');
+  function drawTiers(){
+    if (!roleTiers.length){
+      tiersBox.replaceChildren(el('div',{class:'hint'},'Chưa có gói Role Donate riêng. Bấm "+ Thêm gói Role" để tạo nhiều mốc (VD: 50k = 30 ngày, 100k = 60 ngày, 500k = Vĩnh viễn).'));
+      return;
+    }
+    tiersBox.replaceChildren(...roleTiers.map((t, idx) => {
+      const rSel = roleSelect(t.role_id||'0', {none:'— Chọn Role —'});
+      rSel.onchange = () => { t.role_id = rSel.value; drawPreview(); };
+      const mIn = el('input',{type:'number',class:'mono',min:'0',placeholder:'VNĐ tối thiểu',value:String(t.min_amount||0)});
+      mIn.oninput = () => { t.min_amount = parseInt(mIn.value||'0',10)||0; drawPreview(); };
+      const dIn = el('input',{type:'number',class:'mono',min:'0',max:'3650',placeholder:'Số ngày (0=Vĩnh viễn)',value:String(t.duration_days ?? 30)});
+      dIn.oninput = () => { t.duration_days = parseInt(dIn.value||'0',10)||0; drawPreview(); };
+      const bySel = el('select',{},
+        el('option',{value:'single'},'Theo 1 lần bank'),
+        el('option',{value:'total'},'Theo tổng tích lũy')
+      );
+      bySel.value = t.match_by || 'single';
+      bySel.onchange = () => { t.match_by = bySel.value; };
+      const stSel = el('select',{},
+        el('option',{value:'extend'},'Cộng dồn ngày'),
+        el('option',{value:'reset'},'Reset hạn')
+      );
+      stSel.value = t.stack_mode || 'extend';
+      stSel.onchange = () => { t.stack_mode = stSel.value; };
+      return el('div',{class:'opt',style:'margin-bottom:8px;padding:8px;border:1px solid var(--line);border-radius:8px'},
+        el('div',{class:'grid g3'},
+          el('div',{}, el('label',{},'Role nhận'), rSel),
+          el('div',{}, el('label',{},'Mức tiền (VNĐ)'), mIn),
+          el('div',{}, el('label',{},'Thời hạn (ngày · 0=Vĩnh viễn)'), dIn)
+        ),
+        el('div',{class:'row',style:'margin-top:6px'},
+          bySel,
+          stSel,
+          el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{ roleTiers.splice(idx,1); drawTiers(); drawPreview(); }},'Xóa gói')
+        )
+      );
+    }));
+  }
+  drawTiers();
 
   // --- Controls: UI & Icons (Lowkey) ---
   const pvBox = el('div');
@@ -812,11 +862,14 @@ async function pgDonate(v){
         channel_id: chLog.value,
         donate_role_id: roleSel.value,
         min_role_amount: parseInt(inMinRole.value||'0', 10) || 0,
+        role_duration_days: Math.max(0, Math.min(3650, parseInt(inRoleDays.value||'0', 10) || 0)),
+        role_stack_mode: selRoleStack.value || 'extend',
         goal_amount: parseInt(inGoal.value||'0', 10) || 0,
         memo_prefix: (inPrefix.value||'DONATE').trim().toUpperCase(),
         qr_minutes: Math.max(1, Math.min(60, parseInt(inMinutes.value||'10', 10) || 10)),
         fund_name: (inTitle.value||'Donate').trim()
       },
+      role_tiers: roleTiers.filter(t => t.role_id && t.role_id !== '0'),
       ui: {
         title: inTitle.value.trim() || 'Donate',
         title_emoji: emjTitle.get().trim(),
@@ -861,7 +914,15 @@ async function pgDonate(v){
       lines.push('█'.repeat(fill) + '░'.repeat(Math.max(0, 12-fill)) + ' ' + pct + '% (' + fmtVnd(goalAmt) + ')');
     }
     if (roleObj){
-      lines.push('Role: @' + roleObj.name + (p.settings.min_role_amount > 0 ? (' (từ ' + fmtVnd(p.settings.min_role_amount) + ')') : ''));
+      const dTxt = p.settings.role_duration_days > 0 ? (' · ' + p.settings.role_duration_days + ' ngày') : ' · Vĩnh viễn';
+      lines.push('Role: @' + roleObj.name + (p.settings.min_role_amount > 0 ? (' (từ ' + fmtVnd(p.settings.min_role_amount) + ')') : '') + dTxt);
+    }
+    for (const t of (p.role_tiers || [])){
+      const rObj = (S.guild?.roles || []).find(r => r.id === t.role_id);
+      if (rObj){
+        const tdTxt = t.duration_days > 0 ? (t.duration_days + ' ngày') : 'Vĩnh viễn';
+        lines.push('· @' + rObj.name + ' (' + (t.min_amount > 0 ? 'từ ' + fmtVnd(t.min_amount) : 'mọi mức') + ' · ' + tdTxt + ')');
+      }
     }
     richText(dDiv, lines.join('\n'));
 
@@ -892,17 +953,21 @@ async function pgDonate(v){
       el('div',{class:'pv-btns'}, btnMock, el('span',{class:'hint',style:'align-self:center;margin-left:4px'}, 'Bấm → hiện QR hạn ' + p.settings.qr_minutes + 'p'))
     );
   }
-  [inTitle, inDesc, inColor, inLogColor, inBanner, inFooter, inBtnLabel, selBtnStyle, inMenuPh, inGoal, inMinRole, inMinutes, roleSel].forEach(x=>x.addEventListener('input', drawPreview));
-  [selBtnStyle, roleSel].forEach(x=>x.addEventListener('change', drawPreview));
+  [inTitle, inDesc, inColor, inLogColor, inBanner, inFooter, inBtnLabel, selBtnStyle, inMenuPh, inGoal, inMinRole, inRoleDays, inMinutes, roleSel].forEach(x=>x.addEventListener('input', drawPreview));
+  [selBtnStyle, roleSel, selRoleStack].forEach(x=>x.addEventListener('change', drawPreview));
   drawPreview();
 
-  // --- Manual Add / Live Test ---
+  // --- Manual Add / Live Test & Manual Timed Role Grant ---
   const mUid = el('input',{type:'text',class:'mono',placeholder:'User ID Discord (tùy chọn, để cấp Role)'});
   const mName = el('input',{type:'text',placeholder:'Tên người donate',value:'Test Donor'});
   const mAmt = el('input',{type:'text',class:'mono',placeholder:'50k hoặc 50000',value:'50000'});
   const mNote = el('input',{type:'text',placeholder:'Lời nhắn (tùy chọn)'});
 
-  // --- Tables: Top Donors & History ---
+  const gUid = el('input',{type:'text',class:'mono',placeholder:'User ID cần cấp/gia hạn Role'});
+  const gRole = roleSelect(st.donate_role_id||'0', {none:'— Chọn Role Donate —'});
+  const gDays = el('input',{type:'number',class:'mono',min:'0',max:'3650',value:'30'});
+
+  // --- Tables: Top Donors, History & Active Timed Roles ---
   let tblTab = 'top';
   const tabBtns = el('div',{class:'tabs'});
   const tblWrap = el('div',{class:'tbl-wrap'});
@@ -911,6 +976,7 @@ async function pgDonate(v){
     const histRows = stats.recent_donations || [];
     tabBtns.replaceChildren(
       el('button',{class:tblTab==='top'?'active':'',onclick:()=>{tblTab='top';renderTable();}}, 'Top Donate ('+topRows.length+')'),
+      el('button',{class:tblTab==='roles'?'active':'',onclick:()=>{tblTab='roles';renderTable();}}, 'Role còn hạn ('+activeRoles.length+')'),
       el('button',{class:tblTab==='hist'?'active':'',onclick:()=>{tblTab='hist';renderTable();}}, 'Lịch sử ('+histRows.length+')')
     );
     if (tblTab === 'top'){
@@ -922,6 +988,34 @@ async function pgDonate(v){
           el('td',{}, r.donor_name || 'Ẩn danh', r.user_id && r.user_id !== '0' ? el('div',{class:'hint mono'}, r.user_id) : false),
           el('td',{class:'mono'}, fmtVnd(r.user_total)),
           el('td',{class:'mono'}, String(r.times || 1))
+        )))
+      ));
+    } else if (tblTab === 'roles'){
+      const grantBar = el('div',{class:'row',style:'margin-bottom:10px'},
+        gUid, gRole, gDays,
+        el('button',{class:'btn sm fit',type:'button',onclick:async()=>{
+          if (!gUid.value.trim() || gRole.value==='0') return toast('Nhập User ID và chọn Role', true);
+          await api(`/guild/${S.gid}/donate/role-grant`, 'POST', {user_id:gUid.value.trim(), role_id:gRole.value, duration_days:parseInt(gDays.value||'30',10)||0, stack_mode:'extend'});
+          toast('Đã cấp/gia hạn Role Donate!'); pgDonate(v);
+        }},'+ Cấp / Gia hạn')
+      );
+      if (!activeRoles.length) return tblWrap.replaceChildren(grantBar, el('div',{class:'hint'},'Chưa có thành viên nào đang giữ Role Donate có thời hạn.'));
+      tblWrap.replaceChildren(grantBar, el('table',{},
+        el('thead',{},el('tr',{},el('th',{},'Thành viên'),el('th',{},'Role'),el('th',{},'Hết hạn'),el('th',{},'Thao tác'))),
+        el('tbody',{}, ...activeRoles.map(ar => el('tr',{},
+          el('td',{}, ar.user_name, el('div',{class:'hint mono'}, ar.user_id)),
+          el('td',{}, '@'+ar.role_name),
+          el('td',{class:'mono'}, ar.is_permanent ? 'Vĩnh viễn' : (ar.expires_str + ' (' + ar.days_left + 'd)')),
+          el('td',{},
+            el('button',{class:'btn ghost sm',style:'margin-right:4px',type:'button',onclick:async()=>{
+              await api(`/guild/${S.gid}/donate/role-grant`, 'POST', {user_id:ar.user_id, role_id:ar.role_id, duration_days:30, stack_mode:'extend'});
+              toast('Đã cộng thêm +30 ngày'); pgDonate(v);
+            }},'+30d'),
+            el('button',{class:'btn bad sm',type:'button',onclick:async()=>{
+              await api(`/guild/${S.gid}/donate/role-revoke`, 'POST', {user_id:ar.user_id, role_id:ar.role_id});
+              toast('Đã thu hồi Role'); pgDonate(v);
+            }},'Thu hồi')
+          )
         )))
       ));
     } else {
@@ -968,7 +1062,11 @@ async function pgDonate(v){
             el('div',{}, el('label',{},'Role tự cấp khi Donate'), roleSel),
             el('div',{}, el('label',{},'Mức tích lũy tối thiểu nhận Role (VNĐ, 0 = bất kỳ)'), inMinRole)
           ),
-          el('div',{class:'grid g3'},
+          el('div',{class:'grid g2',style:'margin-top:6px'},
+            el('div',{}, el('label',{},'Thời hạn Role mặc định (ngày · 30 = 30 ngày, 0 = vĩnh viễn)'), inRoleDays),
+            el('div',{}, el('label',{},'Khi người đó Donate tiếp'), selRoleStack)
+          ),
+          el('div',{class:'grid g3',style:'margin-top:6px'},
             el('div',{}, el('label',{},'Mục tiêu (VNĐ, 0 = ẩn)'), inGoal),
             el('div',{}, el('label',{},'Tiền tố CK (SePay)'), inPrefix),
             el('div',{}, el('label',{},'Hạn QR tự hủy (phút)'), inMinutes)
@@ -983,6 +1081,14 @@ async function pgDonate(v){
               pgDonate(v);
             }},'Gửi Panel mới vào kênh')
           )
+        ),
+        el('div',{class:'card'},
+          el('h2',{},'⏳ Danh sách Gói Role Donate có thời hạn (30 ngày / 60 ngày / 90 ngày...)',
+            el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{ roleTiers.push({role_id:'0',min_amount:50000,duration_days:30,match_by:'single',stack_mode:'extend',label:''}); drawTiers(); drawPreview(); }},'+ Thêm gói Role')
+          ),
+          el('div',{class:'hint',style:'margin-bottom:8px'},'Bot tự cấp Role khi khách bank đạt mốc và tự động thu hồi khi hết số ngày cài đặt (nhập 0 ngày = Vĩnh viễn).'),
+          tiersBox,
+          el('div',{style:'margin-top:10px'}, el('button',{class:'btn',type:'button',onclick:async()=>{ await saveAll(); pgDonate(v); }},'Lưu các gói Role Donate'))
         ),
         el('div',{class:'card'},
           el('h2',{},'Giao diện Panel, Nút, Menu & Icon (Lowkey)'),
@@ -1954,16 +2060,120 @@ async function pgChannelsHub(v){
         el('button',{class:'btn',type:'button',onclick:async()=>{ const b={}; defs.forEach(([k])=>b[k]=sels[k].value); const j=await api('/guild/'+S.gid+'/settings','POST',b); S.guild.settings=j.settings; toast('Đã lưu'); }},'Lưu')
       ));
     } else if (sub==='giveaway'){
-      const res = await api('/giveaway-config');
+      const [res, oddsRes] = await Promise.all([
+        api('/giveaway-config'),
+        api('/guild/' + S.gid + '/giveaway-odds').catch(()=>({odds:{enabled:true,stack_mode:'sum',rules:[]},members:[],giveaways:[]}))
+      ]);
       const c = res.config || {};
       const em = c.emojis || {};
       const tx = c.texts || {};
+      const oddsCfg = oddsRes.odds || {enabled:true, stack_mode:'sum', rules:[]};
+      const oddsRules = Array.isArray(oddsCfg.rules) ? oddsCfg.rules.map(x=>({...x})) : [];
+      const gwMembers = oddsRes.members || [];
+      const gwList = oddsRes.giveaways || [];
 
       // Quick Launch
       const ch = chanSelect('0');
       const pIn = el('input',{type:'text',placeholder:'Nitro 1 tháng'});
       const dIn = el('input',{type:'text',class:'mono',value:'1h'});
       const wIn = el('input',{type:'number',class:'mono',value:'1'});
+
+      // Giveaway Odds (Cơ cấu & Tăng tỉ lệ trúng theo Role / User)
+      const chkOddsEn = el('input',{type:'checkbox'}); chkOddsEn.checked = oddsCfg.enabled !== false;
+      const selOddsStack = el('select',{},
+        el('option',{value:'sum'},'Cộng dồn nhiều Role (+50% và +100% = +150%)'),
+        el('option',{value:'max'},'Chỉ lấy mức % cao nhất')
+      );
+      selOddsStack.value = oddsCfg.stack_mode || 'sum';
+      const inSimN = el('input',{type:'number',class:'mono',min:'2',max:'500',value:'20',style:'max-width:90px'});
+      const oddsBox = el('div');
+      const simBox = el('div',{class:'hint mono',style:'margin-top:8px;line-height:1.6'});
+
+      function updateSim(){
+        const N = Math.max(2, parseInt(inSimN.value||'20',10)||20);
+        if (!chkOddsEn.checked || !oddsRules.length){
+          simBox.textContent = `Chế độ ngẫu nhiên công bằng: mỗi người trong ${N} người có ${(100/N).toFixed(1)}% cơ hội trúng.`;
+          return;
+        }
+        const lines = [`Giả lập ${N} người tham gia (người thường = 100 điểm gốc):`];
+        for (const r of oddsRules){
+          if (!r.target_id || r.target_id === '0') continue;
+          const lbl = r.target_type === 'role'
+            ? ('@' + ((S.guild?.roles||[]).find(x=>x.id===r.target_id)?.name || r.target_id))
+            : ((gwMembers.find(x=>x.id===r.target_id)?.display_name) || ('User ' + r.target_id));
+          const pct = parseFloat(r.percent || 0);
+          if (r.mode === 'chance'){
+            lines.push(`• ${lbl} → Ấn định trực tiếp ${Math.min(100, Math.max(0, pct)).toFixed(1)}% cơ hội trúng` + (pct >= 100 ? ' (CHẮC CHẮN TRÚNG)' : ''));
+          } else {
+            const w = Math.max(0, 100 + pct);
+            const est = (w / (w + (N - 1) * 100)) * 100;
+            const mult = (w / 100).toFixed(2);
+            lines.push(`• ${lbl} → Trọng số ${pct>=0?'+':''}${pct}% (x${mult} vé ≈ ${est.toFixed(1)}% vs ${(100/(w+(N-1)*100)*100).toFixed(1)}% người thường)`);
+          }
+        }
+        simBox.textContent = lines.join('\n');
+      }
+
+      function drawOddsRules(){
+        if (!oddsRules.length){
+          oddsBox.replaceChildren(el('div',{class:'hint'},'Chưa có luật tăng tỉ lệ nào. Bấm "+ Thêm Role" hoặc "+ Thêm Người chơi" bên trên.'));
+          updateSim();
+          return;
+        }
+        oddsBox.replaceChildren(...oddsRules.map((r, i) => {
+          const scopeSel = el('select',{},
+            el('option',{value:'0'},'Tất cả Giveaway'),
+            ...gwList.filter(g=>!g.is_ended).map(g=>el('option',{value:g.message_id},'GA: '+(g.prize||'').slice(0,26)+' ('+g.entries+' người)'))
+          );
+          scopeSel.value = r.giveaway_id || '0';
+          scopeSel.onchange = () => { r.giveaway_id = scopeSel.value; };
+
+          let targetEl;
+          if (r.target_type === 'role'){
+            targetEl = roleSelect(r.target_id||'0', {none:'— Chọn Role —'});
+            targetEl.onchange = () => { r.target_id = targetEl.value; updateSim(); };
+          } else {
+            const mSel = el('select',{},
+              el('option',{value:''},'— Chọn thành viên hoặc gõ ID —'),
+              ...gwMembers.map(m=>el('option',{value:m.id}, `${m.display_name} (@${m.username})`))
+            );
+            const uIn = el('input',{type:'text',class:'mono',placeholder:'Discord User ID',value:r.target_id||''});
+            mSel.value = r.target_id || '';
+            mSel.onchange = () => { if (mSel.value){ r.target_id = mSel.value; uIn.value = mSel.value; updateSim(); } };
+            uIn.oninput = () => { r.target_id = uIn.value.replace(/\D+/g,''); updateSim(); };
+            targetEl = el('div',{class:'row'}, mSel, uIn);
+          }
+
+          const modeSel = el('select',{},
+            el('option',{value:'boost'},'Tăng trọng số (+X% vé)'),
+            el('option',{value:'chance'},'Ấn định tỉ lệ trúng (X%)')
+          );
+          modeSel.value = r.mode || 'boost';
+          modeSel.onchange = () => { r.mode = modeSel.value; updateSim(); };
+
+          const pctIn = el('input',{type:'number',class:'mono',step:'5',placeholder:'%',value:String(r.percent ?? 100)});
+          pctIn.oninput = () => { r.percent = parseFloat(pctIn.value||'0')||0; updateSim(); };
+
+          return el('div',{class:'opt',style:'margin-bottom:8px;padding:8px;border:1px solid var(--line);border-radius:8px'},
+            el('div',{style:'margin-bottom:6px'},
+              el('label',{}, r.target_type==='role' ? 'Role được tăng tỉ lệ' : 'Người chơi được cơ cấu'),
+              targetEl
+            ),
+            el('div',{class:'grid g3'},
+              el('div',{}, el('label',{},'Kiểu cơ cấu'), modeSel),
+              el('div',{}, el('label',{},'Mức phần trăm (%)'), pctIn),
+              el('div',{}, el('label',{},'Áp dụng cho'), scopeSel)
+            ),
+            el('div',{style:'margin-top:6px;text-align:right'},
+              el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{ oddsRules.splice(i,1); drawOddsRules(); }},'Xóa luật')
+            )
+          );
+        }));
+        updateSim();
+      }
+      [chkOddsEn, selOddsStack, inSimN].forEach(x=>x.addEventListener('input', updateSim));
+      [chkOddsEn, selOddsStack].forEach(x=>x.addEventListener('change', updateSim));
+      drawOddsRules();
 
       // Lowkey Studio Config
       const pvBox = el('div');
@@ -2111,7 +2321,54 @@ async function pgChannelsHub(v){
             }},'Lưu giao diện Giveaway'))
           )
         ),
-        el('div',{}, el('div',{class:'card'}, el('h2',{},'Live Preview — Giveaway'), pvBox))
+        el('div',{},
+          el('div',{class:'card'},
+            el('h2',{},'🎯 Cơ Cấu & Tăng Tỉ Lệ Trúng Giveaway (Riêng Tư)',
+              el('div',{class:'row fit'},
+                el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{ oddsRules.push({target_type:'role',target_id:'0',mode:'boost',percent:100,giveaway_id:'0',note:''}); drawOddsRules(); }},'+ Thêm Role'),
+                el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{ oddsRules.push({target_type:'user',target_id:'',mode:'chance',percent:80,giveaway_id:'0',note:''}); drawOddsRules(); }},'+ Thêm Người chơi')
+              )
+            ),
+            el('div',{class:'hint',style:'margin-bottom:8px'},'• Tăng trọng số (+100% = x2 vé, +200% = x3 vé, -100% = 0 vé).\n• Ấn định tỉ lệ trúng (X%): trực tiếp set xác suất trúng X% (100% = chắc chắn trúng nếu tham gia). Hoàn toàn ẩn với thành viên.'),
+            el('div',{class:'row',style:'margin-bottom:8px'},
+              el('label',{class:'chk'}, chkOddsEn, 'Bật cơ cấu tỉ lệ'),
+              selOddsStack
+            ),
+            oddsBox,
+            el('div',{class:'row',style:'margin-top:8px;align-items:center'},
+              el('span',{class:'hint'},'Giả lập tổng số người tham gia:'),
+              inSimN
+            ),
+            simBox,
+            el('div',{style:'margin-top:10px'},
+              el('button',{class:'btn',type:'button',onclick:async()=>{
+                const r = await api('/guild/'+S.gid+'/giveaway-odds','PUT',{
+                  enabled:chkOddsEn.checked,
+                  stack_mode:selOddsStack.value,
+                  rules:oddsRules.filter(x=>x.target_id && x.target_id !== '0')
+                });
+                toast('Đã lưu ' + (r.odds?.rules?.length||0) + ' luật cơ cấu Giveaway!');
+                draw();
+              }},'Lưu cơ cấu tỉ lệ Giveaway')
+            )
+          ),
+          el('div',{class:'card'},
+            el('h2',{},'Giveaway đang chạy & gần đây ('+gwList.length+')'),
+            gwList.length ? el('div',{class:'tbl-wrap'}, el('table',{},
+              el('thead',{},el('tr',{},el('th',{},'Giải thưởng'),el('th',{},'Tham gia'),el('th',{},'Trạng thái'),el('th',{},''))),
+              el('tbody',{}, ...gwList.map(g=>el('tr',{},
+                el('td',{}, (g.prize||'').slice(0,32), el('div',{class:'hint mono'}, g.message_id)),
+                el('td',{class:'mono'}, String(g.entries||0)),
+                el('td',{}, el('span',{class:'pill '+(g.is_ended?'':'ok')}, g.is_ended?'Đã xong':'Đang chạy')),
+                el('td',{}, !g.is_ended ? el('button',{class:'btn ghost sm',type:'button',onclick:async()=>{
+                  await api('/guild/'+S.gid+'/giveaway-end','POST',{message_id:g.message_id});
+                  toast('Đã quay số & kết thúc Giveaway!'); draw();
+                }},'Quay ngay') : false)
+              )))
+            )) : el('div',{class:'hint'},'Chưa có Giveaway nào.')
+          ),
+          el('div',{class:'card'}, el('h2',{},'Live Preview — Giveaway'), pvBox)
+        )
       ));
     } else if (sub==='words'){
       const r = await api('/words'); const items = r.words || [];

@@ -64,6 +64,7 @@ SAFE_BACKUP_DATA = {
     "menus.json",
     "banned_words.json",
     "anti_raid_config.json",
+    "giveaway_odds.json",
     "mk_extras.json",
     "channel_models.json",
     "auto_words.json",
