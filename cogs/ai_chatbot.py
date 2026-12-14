@@ -38,6 +38,7 @@ import io
 import sys
 import json
 import time
+import socket
 import random
 import urllib.parse
 import unicodedata
@@ -69,50 +70,133 @@ CHANNEL_MODELS_FILE = os.path.join(DATA_DIR, "channel_models.json")
 KEYS_FILE = os.path.join(BASE_DIR, "config", "gemini_keys.txt")
 AI_CONFIG_FILE = os.path.join(BASE_DIR, "config", "ai_config.json")
 
-AI_ENGINE_VERSION = "v1.3.2-gemini3"
+AI_ENGINE_VERSION = "v1.4.0-antifreeze"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
-    "gemini-3.8-flash",
     "gemini-3-flash-preview",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
 ]
-DEPRECATED_GEMINI_MODEL_RE = re.compile(r"(?:gemini-(?:1\.0|1\.5|2\.0|2\.5)\b|latest)", re.I)
+DEPRECATED_GEMINI_MODEL_RE = re.compile(r"(?:gemini-(?:1\.0|1\.5|2\.0)\b|latest)", re.I)
+
+_AI_RUNTIME_DEFAULTS: Dict[str, str] = {
+    "gemini_base_url": "",
+    "gemini_proxy": "",
+    "force_ipv4": "1",
+    "openrouter_api_key": "",
+    "openrouter_model": "google/gemini-2.0-flash-001",
+    "groq_api_key": "",
+    "groq_model": "llama-3.3-70b-versatile",
+    "custom_ai_base_url": "",
+    "custom_ai_api_key": "",
+    "custom_ai_model": "",
+    "enable_free_fallback": "1",
+}
 
 
 def is_deprecated_gemini_model(model_name: Optional[str]) -> bool:
-    """Kiểm tra model Gemini cũ đã bị Google ngừng hỗ trợ (1.0/1.5/2.0/2.5/latest)."""
+    """Kiểm tra model Gemini cũ đã bị Google ngừng hỗ trợ (1.0/1.5/2.0/latest)."""
     if not model_name:
         return True
     return bool(DEPRECATED_GEMINI_MODEL_RE.search(model_name.strip()))
 
 
+def _sanitize_gemini_base_url(raw_url: str) -> str:
+    """Chuẩn hóa GEMINI_BASE_URL (gỡ /v1beta hoặc /v1 thừa ở cuối tránh lỗi 404/403)."""
+    base = (raw_url or "").strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        return "https://generativelanguage.googleapis.com"
+    for suffix in ("/v1beta/models", "/v1/models", "/v1beta", "/v1"):
+        if base.lower().endswith(suffix):
+            base = base[:-len(suffix)].rstrip("/")
+    return base or "https://generativelanguage.googleapis.com"
+
+
+def _sanitize_error_text(raw: str, max_len: int = 180) -> str:
+    """Loại bỏ mã HTML rác (<!DOCTYPE html>...) trước khi ghi log hoặc báo lỗi Discord."""
+    txt = str(raw or "").strip()
+    if "<html" in txt.lower() or "<!doctype" in txt.lower():
+        title_m = re.search(r"<title[^>]*>(.*?)</title>", txt, re.I | re.S)
+        if title_m:
+            return re.sub(r"\s+", " ", title_m.group(1)).strip()[:max_len]
+        txt = re.sub(r"<style[^>]*>.*?</style>", " ", txt, flags=re.I | re.S)
+        txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:max_len]
+
+
+def _is_google_block_response(status: int, body: str) -> bool:
+    """Nhận diện lỗi chặn IP/vùng (JSON FAILED_PRECONDITION hoặc Google GFE HTML 403 Forbidden!!1)."""
+    low = (body or "").lower()
+    if "location is not supported" in low or "failed_precondition" in low:
+        return True
+    if "api_key_invalid" in low or "api key not valid" in low or "api key expired" in low:
+        return False
+    if status == 403:
+        if any(sig in low for sig in ("<html", "<!doctype", "error 403", "forbidden)!!1", "does not have permission to get url")):
+            return True
+    return False
+
+
+def _is_truthy(val: Any, default: bool = True) -> bool:
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() not in ("0", "false", "no", "off")
+
+
 def load_ai_runtime_config() -> Dict[str, str]:
-    """Đọc cấu hình proxy/base URL cho Gemini & OpenRouter (config/ai_config.json + .env)."""
-    cfg = {"gemini_base_url": "", "gemini_proxy": "", "openrouter_model": "google/gemini-2.0-flash-001"}
+    """Đọc cấu hình proxy/base URL & fallback providers cho AI (config/ai_config.json + .env)."""
+    cfg = dict(_AI_RUNTIME_DEFAULTS)
     if os.path.exists(AI_CONFIG_FILE):
         try:
             with open(AI_CONFIG_FILE, "r", encoding="utf-8") as f:
                 raw = json.load(f)
                 if isinstance(raw, dict):
-                    cfg.update({k: str(v or "").strip() for k, v in raw.items() if k in cfg})
+                    for k in cfg:
+                        if k in raw and raw[k] is not None:
+                            cfg[k] = str(raw[k]).strip()
         except Exception:
             pass
-    if not cfg["gemini_base_url"]:
-        cfg["gemini_base_url"] = (os.getenv("GEMINI_BASE_URL") or "").strip()
-    if not cfg["gemini_proxy"]:
-        cfg["gemini_proxy"] = (os.getenv("GEMINI_PROXY") or os.getenv("HTTPS_PROXY") or "").strip()
+    env_fallbacks = {
+        "gemini_base_url": ("GEMINI_BASE_URL",),
+        "gemini_proxy": ("GEMINI_PROXY", "HTTPS_PROXY"),
+        "openrouter_api_key": ("OPENROUTER_API_KEY",),
+        "openrouter_model": ("OPENROUTER_MODEL",),
+        "groq_api_key": ("GROQ_API_KEY",),
+        "groq_model": ("GROQ_MODEL",),
+        "custom_ai_base_url": ("CUSTOM_AI_BASE_URL",),
+        "custom_ai_api_key": ("CUSTOM_AI_API_KEY",),
+        "custom_ai_model": ("CUSTOM_AI_MODEL",),
+    }
+    for cfg_key, env_names in env_fallbacks.items():
+        if not cfg.get(cfg_key):
+            for en in env_names:
+                ev = (os.getenv(en) or "").strip()
+                if ev:
+                    cfg[cfg_key] = ev
+                    break
     return cfg
 
 
 def save_ai_runtime_config(raw: Dict[str, Any]) -> Dict[str, str]:
     cur = load_ai_runtime_config()
-    for k in ("gemini_base_url", "gemini_proxy", "openrouter_model"):
+    for k in _AI_RUNTIME_DEFAULTS:
         if k in raw:
-            cur[k] = str(raw.get(k) or "").strip()
+            val = raw.get(k)
+            if isinstance(val, bool):
+                cur[k] = "1" if val else "0"
+            else:
+                cur[k] = str(val or "").strip()
     os.makedirs(os.path.dirname(AI_CONFIG_FILE), exist_ok=True)
-    with open(AI_CONFIG_FILE, "w", encoding="utf-8") as f:
+    tmp = AI_CONFIG_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cur, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, AI_CONFIG_FILE)
     return cur
 
 
@@ -505,7 +589,7 @@ class StorageManager:
 # =============================================================================
 
 class AIServiceCore:
-    """Core giao tiếp với Google Gemini (Multi-Key Pool + Reverse Proxy) và OpenRouter."""
+    """Core giao tiếp với Google Gemini (Multi-Key Pool + IPv4/Proxy) và tự động Failover sang Groq/OpenRouter/Free AI."""
     def __init__(self, key_pool: GeminiKeyPool):
         self.key_pool = key_pool
         self.openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
@@ -513,17 +597,31 @@ class AIServiceCore:
         self.available_gemini_models: List[Dict[str, str]] = []
         self.available_openrouter_models: List[Dict[str, str]] = []
         self.region_blocked: bool = False
+        self.last_provider: str = "gemini"
+        self.last_error_summary: str = ""
         self._deprecated_models: set = set()
 
     def _gemini_base_url(self) -> str:
         cfg = load_ai_runtime_config()
-        base = (cfg.get("gemini_base_url") or "").strip().rstrip("/")
-        return base if base.startswith(("http://", "https://")) else "https://generativelanguage.googleapis.com"
+        return _sanitize_gemini_base_url(cfg.get("gemini_base_url") or "")
 
     def _gemini_proxy(self) -> Optional[str]:
         cfg = load_ai_runtime_config()
         px = (cfg.get("gemini_proxy") or "").strip()
         return px if px else None
+
+    def _make_connector(self, force_ipv4: bool = True) -> aiohttp.TCPConnector:
+        if force_ipv4:
+            return aiohttp.TCPConnector(family=socket.AF_INET, ttl_dns_cache=300)
+        return aiohttp.TCPConnector(ttl_dns_cache=300)
+
+    def _gemini_headers(self, api_key: str) -> Dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "x-goog-api-key": api_key,
+            "User-Agent": "HwightDiscordBot/1.4 (aiohttp)",
+        }
 
     def _parse_model_score(self, model_id: str) -> float:
         """Tính điểm sắp xếp để luôn chọn model mới và ổn định nhất."""
@@ -548,20 +646,27 @@ class AIServiceCore:
         return score
 
     async def sync_gemini_models(self) -> List[Dict[str, str]]:
-        """Quét và đồng bộ danh sách models từ Google API (hỗ trợ GEMINI_BASE_URL & không mark_dead nhầm khi bị chặn vùng)."""
+        """Quét và đồng bộ danh sách models từ Google API (ép IPv4, nhận diện HTML 403 & không mark_dead nhầm)."""
         print(f"🔄 [AIService] Đồng bộ model Gemini ({len(self.key_pool.keys)} keys trong pool)...")
         key_info = await self.key_pool.get_next_available_key()
         if not key_info:
-            print("⚠️ [AIService] Chưa có Gemini API Key nào khả dụng!")
+            print("⚠️ [AIService] Chưa có Gemini API Key nào khả dụng (vẫn hỗ trợ AI Fallback)!")
             return []
 
+        cfg = load_ai_runtime_config()
+        force_ipv4 = _is_truthy(cfg.get("force_ipv4"), default=True)
         url = f"{self._gemini_base_url()}/v1beta/models?key={key_info.key}"
         proxy = self._gemini_proxy()
         models_list = []
         self.region_blocked = False
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, proxy=proxy, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            async with aiohttp.ClientSession(connector=self._make_connector(force_ipv4)) as session:
+                async with session.get(
+                    url,
+                    proxy=proxy,
+                    headers=self._gemini_headers(key_info.key),
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         for m in data.get("models", []):
@@ -581,16 +686,18 @@ class AIServiceCore:
                     else:
                         err_text = await resp.text()
                         low_err = err_text.lower()
-                        if "location is not supported" in low_err or "failed_precondition" in low_err:
+                        clean_err = _sanitize_error_text(err_text, 150)
+                        if _is_google_block_response(resp.status, err_text):
                             self.region_blocked = True
-                            print("⚠️ [AIService] IP host đang bị Google chặn vùng Gemini (key vẫn Sống! Đặt GEMINI_BASE_URL hoặc Proxy trong Dashboard → AI & Gemini để chạy).")
+                            self.last_error_summary = f"IP host bị Google chặn ({resp.status}: {clean_err}) — tự bật AI Fallback"
+                            print(f"⚠️ [AIService] IP host đang bị Google chặn Gemini (HTTP {resp.status}: {clean_err}). Key vẫn Sống — bot sẽ tự dùng AI Fallback (OpenRouter/Groq/Free AI) hoặc đặt GEMINI_BASE_URL!")
                         elif resp.status in (400, 403) and ("api_key_invalid" in low_err or "api key not valid" in low_err or "unauthenticated" in low_err):
-                            key_info.mark_dead(err_text[:120])
+                            key_info.mark_dead(clean_err[:120])
                             print(f"⚠️ [AIService] Key [{key_info.masked_key}] không hợp lệ.")
                         elif resp.status in (429, 503):
-                            key_info.mark_cooldown(60, err_text[:120])
+                            key_info.mark_cooldown(60, clean_err[:120])
                         else:
-                            print(f"⚠️ [AIService] Lỗi HTTP {resp.status} khi sync models: {err_text[:150]}")
+                            print(f"⚠️ [AIService] Lỗi HTTP {resp.status} khi sync models: {clean_err}")
         except Exception as e:
             print(f"⚠️ [AIService] Exception khi sync models: {e}")
 
@@ -602,13 +709,227 @@ class AIServiceCore:
         else:
             self.available_gemini_models = [
                 {"id": "gemini-3.5-flash-lite", "displayName": "Gemini 3.5 Flash Lite", "description": "Siêu tốc, tiết kiệm quota, ổn định"},
+                {"id": "gemini-3.5-flash", "displayName": "Gemini 3.5 Flash", "description": "Thông minh, thế hệ mới"},
                 {"id": "gemini-3.1-flash-lite", "displayName": "Gemini 3.1 Flash Lite", "description": "Nhanh, dự phòng ổn định"},
-                {"id": "gemini-3.8-flash", "displayName": "Gemini 3.8 Flash", "description": "Thông minh, thế hệ mới"},
                 {"id": "gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "description": "Dự phòng mạnh mẽ"},
+                {"id": "gemini-2.5-flash-lite", "displayName": "Gemini 2.5 Flash Lite", "description": "Dự phòng ổn định"},
             ]
             self.default_model = DEFAULT_GEMINI_MODEL
 
         return self.available_gemini_models
+
+    def _build_openai_messages(
+        self,
+        prompt: str,
+        images: Optional[List[Dict[str, str]]] = None,
+        context_history: Optional[List[Dict[str, Any]]] = None,
+        system_instruction: str = "",
+        include_images: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Chuyển đổi hội thoại chuẩn Gemini sang định dạng OpenAI Chat Completions."""
+        messages: List[Dict[str, Any]] = []
+        if system_instruction and system_instruction.strip():
+            messages.append({"role": "system", "content": system_instruction.strip()})
+        if context_history:
+            for item in context_history[-12:]:
+                parts = item.get("parts", [])
+                text_content = ""
+                if parts and isinstance(parts, list) and isinstance(parts[0], dict):
+                    text_content = str(parts[0].get("text") or "").strip()
+                if text_content:
+                    role = "assistant" if item.get("role") == "model" else "user"
+                    messages.append({"role": role, "content": text_content})
+
+        user_txt = (prompt or "").strip() or "Hãy phân tích hình ảnh này hoặc trả lời câu hỏi."
+        if images and include_images:
+            content_parts: List[Dict[str, Any]] = [{"type": "text", "text": user_txt}]
+            for img in images[:3]:
+                mime = img.get("mimeType") or "image/jpeg"
+                b64 = img.get("data") or ""
+                if b64:
+                    content_parts.append({
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime};base64,{b64}"}
+                    })
+            messages.append({"role": "user", "content": content_parts})
+        else:
+            messages.append({"role": "user", "content": user_txt})
+        return messages
+
+    async def _call_openai_compat(
+        self,
+        session: aiohttp.ClientSession,
+        provider_name: str,
+        endpoint_url: str,
+        model: str,
+        messages: List[Dict[str, Any]],
+        api_key: str = "",
+        extra_headers: Optional[Dict[str, str]] = None,
+        timeout_sec: int = 25,
+    ) -> Tuple[Optional[str], str]:
+        """Gọi 1 endpoint OpenAI-compatible (Custom / Groq / OpenRouter / Pollinations Free)."""
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (compatible; HwightBot/1.4)",
+        }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        if extra_headers:
+            headers.update(extra_headers)
+
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.7,
+        }
+        try:
+            async with session.post(
+                endpoint_url,
+                json=payload,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=timeout_sec),
+            ) as resp:
+                if resp.status == 200:
+                    ct = (resp.headers.get("Content-Type") or "").lower()
+                    if "json" in ct:
+                        data = await resp.json()
+                        choices = data.get("choices") or []
+                        if choices:
+                            msg_obj = choices[0].get("message") or {}
+                            txt = msg_obj.get("content")
+                            if isinstance(txt, list):
+                                txt = "".join(p.get("text", "") for p in txt if isinstance(p, dict))
+                            txt = str(txt or "").strip()
+                            if txt:
+                                return txt, ""
+                    else:
+                        txt = (await resp.text()).strip()
+                        if txt and "<html" not in txt.lower():
+                            return txt, ""
+                    return None, f"{provider_name}: phản hồi rỗng"
+                err = _sanitize_error_text(await resp.text(), 140)
+                return None, f"{provider_name} HTTP {resp.status}: {err}"
+        except asyncio.TimeoutError:
+            return None, f"{provider_name} Timeout ({timeout_sec}s)"
+        except Exception as e:
+            return None, f"{provider_name}: {str(e)[:120]}"
+
+    async def _generate_openai_fallback(
+        self,
+        prompt: str,
+        images: Optional[List[Dict[str, str]]],
+        context_history: Optional[List[Dict[str, Any]]],
+        system_instruction: str,
+    ) -> Tuple[Optional[str], str, str, str]:
+        """
+        Chuỗi dự phòng đa nhà cung cấp khi Google Gemini bị chặn IP/vùng (HTML 403) hoặc hết sạch quota:
+        1. Custom OpenAI-compatible Gateway (nếu có)
+        2. Groq API (nếu có GROQ_API_KEY)
+        3. OpenRouter API (nếu có OPENROUTER_API_KEY)
+        4. Pollinations OpenAI-compatible Free (KHÔNG CẦN KEY, không bị chặn vùng EU/KataBump)
+        Trả về: (reply_text, used_model, provider_name, last_err)
+        """
+        cfg = load_ai_runtime_config()
+        force_ipv4 = _is_truthy(cfg.get("force_ipv4"), default=True)
+        providers: List[Tuple[str, str, List[str], str, Dict[str, str], bool]] = []
+
+        # 1. Custom OpenAI Gateway
+        c_base = (cfg.get("custom_ai_base_url") or "").strip().rstrip("/")
+        c_key = (cfg.get("custom_ai_api_key") or "").strip()
+        c_model = (cfg.get("custom_ai_model") or "gpt-4o-mini").strip()
+        if c_base.startswith(("http://", "https://")):
+            ep = c_base if c_base.endswith("/chat/completions") else f"{c_base}/chat/completions"
+            providers.append(("custom", ep, [c_model], c_key, {}, True))
+
+        # 2. Groq (nhanh, miễn phí, không chặn EU)
+        g_key = (cfg.get("groq_api_key") or "").strip()
+        g_model = (cfg.get("groq_model") or "llama-3.3-70b-versatile").strip()
+        if g_key:
+            providers.append((
+                "groq",
+                "https://api.groq.com/openai/v1/chat/completions",
+                [g_model, "llama-3.1-8b-instant"],
+                g_key,
+                {},
+                False,
+            ))
+
+        # 3. OpenRouter
+        or_key = (cfg.get("openrouter_api_key") or self.openrouter_key or "").strip()
+        or_model = (cfg.get("openrouter_model") or "google/gemini-2.0-flash-001").strip()
+        if or_key:
+            providers.append((
+                "openrouter",
+                "https://openrouter.ai/api/v1/chat/completions",
+                [or_model, "openrouter/free"],
+                or_key,
+                {"HTTP-Referer": "https://discord.com", "X-Title": "Hwight Discord Bot"},
+                True,
+            ))
+
+        # 4. Zero-Key Free AI Fallback (Pollinations OpenAI-compatible - hoạt động ổn định trên KataBump EU)
+        if _is_truthy(cfg.get("enable_free_fallback"), default=True):
+            providers.append((
+                "pollinations-free",
+                "https://text.pollinations.ai/openai",
+                ["openai", "gemini", "mistral"],
+                "",
+                {},
+                bool(images),
+            ))
+
+        last_err = ""
+        if not providers:
+            return None, "", "", "Chưa bật nhà cung cấp AI dự phòng nào."
+
+        async with aiohttp.ClientSession(connector=self._make_connector(force_ipv4)) as session:
+            for pname, ep_url, model_list, api_key, xhdrs, allow_img in providers:
+                msgs = self._build_openai_messages(
+                    prompt=prompt,
+                    images=images if allow_img else None,
+                    context_history=context_history,
+                    system_instruction=system_instruction,
+                    include_images=allow_img,
+                )
+                for m_name in model_list:
+                    txt, err = await self._call_openai_compat(
+                        session=session,
+                        provider_name=pname,
+                        endpoint_url=ep_url,
+                        model=m_name,
+                        messages=msgs,
+                        api_key=api_key,
+                        extra_headers=xhdrs,
+                        timeout_sec=28,
+                    )
+                    if txt:
+                        return txt, f"{pname}/{m_name}", pname, ""
+                    last_err = err
+                    print(f"⚠️ [AI Fallback] {err}")
+                    # Nếu lỗi do payload ảnh trên provider free, thử lại dạng text-only
+                    if images and allow_img:
+                        msgs_txt = self._build_openai_messages(
+                            prompt=prompt,
+                            images=None,
+                            context_history=context_history,
+                            system_instruction=system_instruction,
+                            include_images=False,
+                        )
+                        txt2, err2 = await self._call_openai_compat(
+                            session=session,
+                            provider_name=pname,
+                            endpoint_url=ep_url,
+                            model=m_name,
+                            messages=msgs_txt,
+                            api_key=api_key,
+                            extra_headers=xhdrs,
+                            timeout_sec=25,
+                        )
+                        if txt2:
+                            return txt2, f"{pname}/{m_name}", pname, ""
+                        last_err = err2
+        return None, "", "", last_err
 
     async def generate_response(
         self,
@@ -619,8 +940,8 @@ class AIServiceCore:
         system_instruction: str = ""
     ) -> Dict[str, Any]:
         """
-        Gọi Google Gemini API với cơ chế Multi-Key Failover & Model Fallback.
-        Bảo vệ tuyệt đối khỏi lỗi 429 Quota Exceeded và 503 Overload!
+        Gọi Google Gemini API (Multi-Key Pool + IPv4/Proxy) và tự động Failover sang
+        Custom / Groq / OpenRouter / Free AI nếu IP host bị Google trả HTML 403 hoặc hết quota!
         """
         start_time = time.time()
         target_model = model_name or self.default_model
@@ -676,7 +997,7 @@ class AIServiceCore:
                 "parts": [{"text": system_instruction.strip()}]
             }
 
-        # Danh sách model dự phòng ưu tiên model đã sync mới nhất + fallback 3.x (loại bỏ model đã deprecated/404)
+        # Danh sách model dự phòng ưu tiên model đã sync mới nhất + fallback (loại bỏ model đã deprecated/404)
         synced_ids = [m["id"] for m in self.available_gemini_models[:6] if isinstance(m, dict) and m.get("id")]
         candidate_models = [
             target_model,
@@ -696,115 +1017,156 @@ class AIServiceCore:
         used_model = models_to_try[0]
         reply_text = ""
 
-        # Thử tối đa qua toàn bộ Key trong Pool (Round-Robin chống hết quota 1 key)
-        max_attempts = max(6, len(self.key_pool.keys) * 2, len(models_to_try) + 2)
+        cfg = load_ai_runtime_config()
+        force_ipv4 = _is_truthy(cfg.get("force_ipv4"), default=True)
         base_url = self._gemini_base_url()
         proxy = self._gemini_proxy()
+        base_urls_to_try = [base_url]
+        if base_url != "https://generativelanguage.googleapis.com":
+            base_urls_to_try.append("https://generativelanguage.googleapis.com")
+
+        # Thử tối đa qua các Key trong Pool (Round-Robin chống hết quota 1 key)
+        max_attempts = max(4, len(self.key_pool.keys) * 2, len(models_to_try) + 1)
         model_idx = 0
+        gemini_blocked = False
 
-        async with aiohttp.ClientSession() as session:
-            for attempt in range(max_attempts):
-                if not models_to_try:
-                    break
-
-                key_info = await self.key_pool.get_next_available_key()
-                if not key_info:
-                    last_error_msg = "Toàn bộ API Keys trong Pool đang cooldown quota. Thử lại sau 30-60s."
-                    break
-
-                current_model = models_to_try[model_idx % len(models_to_try)]
-                url = f"{base_url}/v1beta/models/{current_model}:generateContent?key={key_info.key}"
-
-                try:
-                    async with session.post(
-                        url,
-                        json=payload,
-                        proxy=proxy,
-                        headers={"Content-Type": "application/json"},
-                        timeout=aiohttp.ClientTimeout(total=25)
-                    ) as resp:
-                        status = resp.status
-                        if status == 200:
-                            data = await resp.json()
-                            candidates = data.get("candidates", [])
-                            if candidates:
-                                c = candidates[0]
-                                parts = c.get("content", {}).get("parts", [])
-                                reply_text = "".join(p.get("text", "") for p in parts)
-
-                            if not reply_text:
-                                reply_text = "*(Không có nội dung phản hồi)*"
-
-                            is_refusal = any(ref in reply_text for ref in [
-                                "không thể thực hiện yêu cầu xúc phạm",
-                                "công kích cá nhân",
-                                "xúc phạm người khác"
-                            ])
-                            if is_refusal and model_idx < len(models_to_try) - 1:
-                                reply_text = ""
-                                model_idx += 1
-                                continue
-
-                            key_info.mark_success()
-                            self.region_blocked = False
-                            used_model = current_model
+        if self.key_pool.keys:
+            async with aiohttp.ClientSession(connector=self._make_connector(force_ipv4)) as session:
+                for cur_base in base_urls_to_try:
+                    if reply_text:
+                        break
+                    blocked_on_this_base = False
+                    for attempt in range(max_attempts):
+                        if not models_to_try:
                             break
-                        else:
-                            err_body = await resp.text()
-                            low_err = err_body.lower()
-                            last_error_msg = f"HTTP {status}: {err_body[:200]}"
 
-                            if "location is not supported" in low_err or "failed_precondition" in low_err:
-                                self.region_blocked = True
-                                last_error_msg = "IP host bị Google chặn vùng Gemini. Hãy điền GEMINI_BASE_URL (Cloudflare Worker proxy) trong Dashboard → AI & Gemini."
-                                break
-                            elif status == 404 or "no longer available" in low_err or "not found for api version" in low_err:
-                                self._deprecated_models.add(current_model)
-                                models_to_try = [m for m in models_to_try if m != current_model]
-                                suggested = re.search(r"use\s+models/(gemini-[a-zA-Z0-9._-]+)", err_body, re.I)
-                                if suggested:
-                                    rec_model = suggested.group(1)
-                                    if rec_model not in self._deprecated_models and rec_model not in models_to_try:
-                                        models_to_try.insert(0, rec_model)
-                                if self.default_model == current_model and models_to_try:
-                                    self.default_model = models_to_try[0]
-                                model_idx = 0
-                                print(f"⚠️ [AIService] Model {current_model} bị Google ngừng hỗ trợ (404) -> tự loại bỏ & chuyển sang {models_to_try[0] if models_to_try else 'N/A'}.")
-                                continue
-                            elif status in (429, 503) or "quota" in low_err or "resource_exhausted" in low_err:
-                                key_info.mark_cooldown(60, err_body[:100])
-                                model_idx += 1
-                                print(f"⚠️ [AIService] Key [{key_info.masked_key}] hết quota ({status}) → tự chuyển sang key kế tiếp...")
-                                continue
-                            elif status in (400, 403) and ("api_key_invalid" in low_err or "api key not valid" in low_err or "unauthenticated" in low_err):
-                                key_info.mark_dead(err_body[:100])
-                                print(f"❌ [AIService] Key [{key_info.masked_key}] không hợp lệ -> loại khỏi Pool.")
-                                continue
-                            else:
-                                model_idx += 1
-                                print(f"⚠️ [AIService] Lỗi {current_model} ({key_info.masked_key}): {last_error_msg}")
-                                continue
+                        key_info = await self.key_pool.get_next_available_key()
+                        if not key_info:
+                            last_error_msg = "Toàn bộ Gemini API Keys đang cooldown quota (429)."
+                            break
 
-                except asyncio.TimeoutError:
-                    last_error_msg = f"Timeout sau 25s khi gọi {current_model}"
-                    key_info.mark_cooldown(30, "Timeout")
-                    model_idx += 1
-                    print(f"⏳ [AIService] Timeout trên model {current_model} -> Chuyển sang key/model khác...")
-                    continue
-                except Exception as ex:
-                    last_error_msg = str(ex)
-                    model_idx += 1
-                    print(f"⚠️ [AIService] Exception: {ex}")
-                    continue
+                        current_model = models_to_try[model_idx % len(models_to_try)]
+                        url = f"{cur_base}/v1beta/models/{current_model}:generateContent?key={key_info.key}"
 
+                        try:
+                            async with session.post(
+                                url,
+                                json=payload,
+                                proxy=proxy,
+                                headers=self._gemini_headers(key_info.key),
+                                timeout=aiohttp.ClientTimeout(total=22),
+                            ) as resp:
+                                status = resp.status
+                                if status == 200:
+                                    data = await resp.json()
+                                    candidates = data.get("candidates", [])
+                                    if candidates:
+                                        c = candidates[0]
+                                        parts = c.get("content", {}).get("parts", [])
+                                        reply_text = "".join(p.get("text", "") for p in parts)
+
+                                    if not reply_text:
+                                        reply_text = "*(Không có nội dung phản hồi)*"
+
+                                    is_refusal = any(ref in reply_text for ref in [
+                                        "không thể thực hiện yêu cầu xúc phạm",
+                                        "công kích cá nhân",
+                                        "xúc phạm người khác"
+                                    ])
+                                    if is_refusal and model_idx < len(models_to_try) - 1:
+                                        reply_text = ""
+                                        model_idx += 1
+                                        continue
+
+                                    key_info.mark_success()
+                                    self.region_blocked = False
+                                    self.last_provider = "gemini"
+                                    self.last_error_summary = ""
+                                    used_model = current_model
+                                    break
+                                else:
+                                    err_body = await resp.text()
+                                    low_err = err_body.lower()
+                                    clean_err = _sanitize_error_text(err_body, 160)
+                                    last_error_msg = f"HTTP {status}: {clean_err}"
+
+                                    if _is_google_block_response(status, err_body):
+                                        self.region_blocked = True
+                                        gemini_blocked = True
+                                        blocked_on_this_base = True
+                                        last_error_msg = f"IP host bị Google chặn Gemini (HTTP {status}: {clean_err})"
+                                        print(f"⚠️ [AIService] {last_error_msg} trên {cur_base} -> chuyển sang tầng dự phòng!")
+                                        break
+                                    elif status == 404 or "no longer available" in low_err or "not found for api version" in low_err:
+                                        self._deprecated_models.add(current_model)
+                                        models_to_try = [m for m in models_to_try if m != current_model]
+                                        suggested = re.search(r"use\s+models/(gemini-[a-zA-Z0-9._-]+)", err_body, re.I)
+                                        if suggested:
+                                            rec_model = suggested.group(1)
+                                            if rec_model not in self._deprecated_models and rec_model not in models_to_try:
+                                                models_to_try.insert(0, rec_model)
+                                        if self.default_model == current_model and models_to_try:
+                                            self.default_model = models_to_try[0]
+                                        model_idx = 0
+                                        print(f"⚠️ [AIService] Model {current_model} bị Google ngừng hỗ trợ (404) -> tự loại bỏ & chuyển sang {models_to_try[0] if models_to_try else 'N/A'}.")
+                                        continue
+                                    elif status in (429, 503) or "quota" in low_err or "resource_exhausted" in low_err:
+                                        key_info.mark_cooldown(60, clean_err[:100])
+                                        model_idx += 1
+                                        print(f"⚠️ [AIService] Key [{key_info.masked_key}] hết quota ({status}) → tự chuyển sang key kế tiếp...")
+                                        continue
+                                    elif status in (400, 403) and ("api_key_invalid" in low_err or "api key not valid" in low_err or "unauthenticated" in low_err):
+                                        key_info.mark_dead(clean_err[:100])
+                                        print(f"❌ [AIService] Key [{key_info.masked_key}] không hợp lệ -> loại khỏi Pool.")
+                                        continue
+                                    else:
+                                        model_idx += 1
+                                        print(f"⚠️ [AIService] Lỗi {current_model} ({key_info.masked_key}): {last_error_msg}")
+                                        continue
+
+                        except asyncio.TimeoutError:
+                            last_error_msg = f"Timeout sau 22s khi gọi {current_model}"
+                            key_info.mark_cooldown(30, "Timeout")
+                            model_idx += 1
+                            print(f"⏳ [AIService] Timeout trên model {current_model} -> Chuyển sang key/model khác...")
+                            continue
+                        except Exception as ex:
+                            last_error_msg = _sanitize_error_text(str(ex), 160)
+                            model_idx += 1
+                            print(f"⚠️ [AIService] Exception: {last_error_msg}")
+                            continue
+                    if not blocked_on_this_base and not reply_text:
+                        break
+        else:
+            last_error_msg = "Chưa cấu hình Gemini API Key."
+
+        # TẦNG DỰ PHÒNG TỰ ĐỘNG (Custom / Groq / OpenRouter / Pollinations Free AI)
         if not reply_text:
-            raise Exception(f"Không thể kết nối tới Google Gemini AI: {last_error_msg}")
+            fb_text, fb_model, fb_provider, fb_err = await self._generate_openai_fallback(
+                prompt=prompt,
+                images=images,
+                context_history=context_history,
+                system_instruction=system_instruction,
+            )
+            if fb_text:
+                reply_text = fb_text
+                used_model = fb_model
+                self.last_provider = fb_provider
+                self.last_error_summary = last_error_msg if gemini_blocked else ""
+                print(f"✅ [AIService] Đã tự động chuyển sang AI dự phòng [{fb_model}] thành công!")
+            else:
+                self.last_error_summary = f"Gemini: {last_error_msg} | Fallback: {fb_err}"
+                raise Exception(
+                    f"Không thể kết nối AI ({_sanitize_error_text(last_error_msg, 120)}; "
+                    f"Fallback: {_sanitize_error_text(fb_err, 120)})"
+                )
 
         latency_ms = int((time.time() - start_time) * 1000)
         return {
             "text": reply_text.strip(),
             "latencyMs": latency_ms,
-            "usedModel": used_model
+            "usedModel": used_model,
+            "provider": self.last_provider,
         }
 
 

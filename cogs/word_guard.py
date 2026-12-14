@@ -23,6 +23,48 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 WORD_GUARD_FILE = os.path.join(DATA_DIR, "banned_words.json")
 
+PRIMARY_BOT_OWNER_ID = int(os.getenv("BOT_OWNER_ID", "944428607642664972") or "944428607642664972")
+ENV_OWNER_ID = int(os.getenv("OWNER_ID", "0") or "0") if str(os.getenv("OWNER_ID", "")).strip().isdigit() else 0
+CO_OWNER_ID = int(os.getenv("CO_OWNER_ID", "1034425910327259136") or "1034425910327259136")
+
+
+def is_word_guard_owner(
+    user: Optional[Any],
+    guild: Optional[discord.Guild] = None,
+    bot: Optional[commands.Bot] = None,
+) -> bool:
+    """Kiểm tra Owner (Chủ Bot 944428607642664972, OWNER_ID env, Co-Owner, Chủ Server) để miễn trừ hoàn toàn."""
+    if not user:
+        return False
+    uid = getattr(user, "id", None)
+    owner_set = {PRIMARY_BOT_OWNER_ID, CO_OWNER_ID}
+    if ENV_OWNER_ID:
+        owner_set.add(ENV_OWNER_ID)
+    if uid in owner_set:
+        return True
+    if guild and getattr(guild, "owner_id", None) == uid:
+        return True
+    if bot and getattr(bot, "owner_id", None) == uid:
+        return True
+    return False
+
+
+def mask_banned_word(word: str) -> str:
+    """Che ký tự giữa của từ cấm khi hiển thị công khai (tránh lặp lại nguyên văn từ nhạy cảm)."""
+    parts = []
+    for tok in re.split(r"(\s+)", str(word or "")):
+        if not tok or tok.isspace():
+            parts.append(tok)
+            continue
+        if len(tok) <= 2:
+            parts.append(tok[0] + "*")
+        elif len(tok) <= 4:
+            parts.append(tok[0] + "*" * (len(tok) - 2) + tok[-1])
+        else:
+            parts.append(tok[0] + "*" * (len(tok) - 2) + tok[-1])
+    return "".join(parts) or "***"
+
+
 DEFAULT_RULES = [
     {"word": "nitro", "suggest": "nước ép / nt / gói N", "match_mode": "word"},
     {"word": "boost", "suggest": "đẩy / tăng cấp / buff", "match_mode": "word"},
@@ -31,21 +73,23 @@ DEFAULT_RULES = [
     {"word": "tài khoản", "suggest": "nick / hồ sơ / đồ", "match_mode": "word"},
 ]
 
-VALID_NOTIFY_MODES = ("ephemeral_btn", "automod", "dm_or_ephemeral", "dm_only", "channel_public")
+VALID_NOTIFY_MODES = ("channel_public", "ephemeral_btn", "automod", "dm_or_ephemeral", "dm_only")
 
 DEFAULT_GUILD_CONFIG: Dict[str, Any] = {
     "enabled": True,
     "delete_message": True,
-    "notify_mode": "ephemeral_btn",
-    "notify_in_channel": False,
+    "notify_mode": "channel_public",
+    "notify_in_channel": True,
     "notify_dm": False,
-    "auto_delete_notice_sec": 10,
+    "auto_delete_notice_sec": 0,
+    "mask_word_in_public": True,
+    "exempt_owner": True,
     "exempt_admins": False,
     "exempt_channel_ids": [],
     "notice_emoji": "🛡️",
     "notice_title": "🚫 TỪ KHÓA KHÔNG ĐƯỢC PHÉP NHẮN!",
     "notice_template": (
-        "{emoji} {user} ơi! Từ **`{word}`** hiện **không được phép nhắn** ở đây để tránh hệ thống Discord quét.\n"
+        "{emoji} {user} ơi! Từ **`{masked_word}`** bạn vừa nhắn hiện **không được phép nhắn trong server** (tin nhắn đã bị xóa).\n"
         "👉 Vui lòng thay thế bằng từ khác an toàn hơn như: **{suggest}**"
     ),
     "notice_color": "#ED4245",
@@ -83,7 +127,7 @@ def _save_all(data: Dict[str, Any]) -> None:
 def _sync_notify_flags(cfg: Dict[str, Any], mode: str, explicit_notify_dm: Optional[bool] = None) -> None:
     """Đồng bộ `notify_mode` với 2 cờ legacy `notify_in_channel` / `notify_dm`."""
     if mode not in VALID_NOTIFY_MODES:
-        mode = "ephemeral_btn"
+        mode = "channel_public"
     cfg["notify_mode"] = mode
     if mode == "channel_public":
         cfg["notify_in_channel"] = True
@@ -97,17 +141,17 @@ def _sync_notify_flags(cfg: Dict[str, Any], mode: str, explicit_notify_dm: Optio
 
 
 def get_word_guard_config(guild_id: int) -> Dict[str, Any]:
-    """Đọc cấu hình Từ Cấm của một Server (mặc định dùng nút Ephemeral tại kênh, không gửi DM)."""
+    """Đọc cấu hình Từ Cấm của một Server (mặc định xóa tin nhắn + trả lời công khai, bỏ qua Owner)."""
     all_cfg = _load_all()
     raw = all_cfg.get(str(guild_id))
     cfg = json.loads(json.dumps(DEFAULT_GUILD_CONFIG))
     if isinstance(raw, dict):
         cfg.update(raw)
-        # Bản cũ trước khi có notify_mode từng mặc định notify_in_channel=True; tự chuyển sang ephemeral_btn
         mode = str(raw.get("notify_mode") or "").strip().lower()
         if mode not in VALID_NOTIFY_MODES:
-            mode = "ephemeral_btn"
+            mode = "channel_public"
         _sync_notify_flags(cfg, mode)
+    cfg["exempt_owner"] = bool(cfg.get("exempt_owner", True))
     if not isinstance(cfg.get("rules"), list):
         cfg["rules"] = []
     if not isinstance(cfg.get("exempt_channel_ids"), list):
@@ -122,12 +166,14 @@ def save_word_guard_config(guild_id: int, raw: Dict[str, Any]) -> Dict[str, Any]
     clean["delete_message"] = bool(raw.get("delete_message", True))
     mode = str(raw.get("notify_mode") or "").strip().lower()
     if mode not in VALID_NOTIFY_MODES:
-        mode = "channel_public" if raw.get("notify_in_channel") else "ephemeral_btn"
+        mode = "channel_public"
     _sync_notify_flags(clean, mode, explicit_notify_dm=bool(raw.get("notify_dm", False)))
     try:
-        clean["auto_delete_notice_sec"] = max(0, min(120, int(raw.get("auto_delete_notice_sec", 10) or 0)))
+        clean["auto_delete_notice_sec"] = max(0, min(120, int(raw.get("auto_delete_notice_sec", 0) or 0)))
     except Exception:
-        clean["auto_delete_notice_sec"] = 10
+        clean["auto_delete_notice_sec"] = 0
+    clean["mask_word_in_public"] = bool(raw.get("mask_word_in_public", True))
+    clean["exempt_owner"] = bool(raw.get("exempt_owner", True))
     clean["exempt_admins"] = bool(raw.get("exempt_admins", False))
     clean["exempt_channel_ids"] = [str(c).strip() for c in (raw.get("exempt_channel_ids") or []) if str(c).strip().isdigit()]
     clean["notice_emoji"] = str(raw.get("notice_emoji") or "🛡️").strip()[:100]
@@ -483,9 +529,13 @@ class WordGuardCog(commands.Cog, name="WordGuard"):
         cfg: Dict[str, Any],
         hits: List[Dict[str, str]],
     ) -> discord.Embed:
-        words_txt = ", ".join(h["matched"] for h in hits)
+        is_public = cfg.get("notify_mode") == "channel_public"
+        mask_pub = bool(cfg.get("mask_word_in_public", True)) and is_public
+        words_raw = ", ".join(h["matched"] for h in hits)
+        words_masked = ", ".join(mask_banned_word(h["matched"]) for h in hits)
+        words_display = words_masked if mask_pub else words_raw
         suggest_parts = [
-            h["suggest"] if len(hits) == 1 else f"`{h['matched']}` → {h['suggest']}"
+            h["suggest"] if len(hits) == 1 else f"`{mask_banned_word(h['matched']) if mask_pub else h['matched']}` → {h['suggest']}"
             for h in hits
         ]
         suggest_txt = " | ".join(suggest_parts)
@@ -497,7 +547,8 @@ class WordGuardCog(commands.Cog, name="WordGuard"):
             tpl.replace("{emoji}", emoji_str)
             .replace("{user}", message.author.mention)
             .replace("{channel}", message.channel.mention)
-            .replace("{word}", words_txt)
+            .replace("{masked_word}", words_masked)
+            .replace("{word}", words_display)
             .replace("{suggest}", suggest_txt)
         )
         desc_str = _resolve_emojis(message.guild, desc_raw)
@@ -569,12 +620,15 @@ class WordGuardCog(commands.Cog, name="WordGuard"):
                 print(f"⚠️ [WordGuard] Lỗi gửi nút Ephemeral tại kênh: {e}")
             return
 
-        # 3. Nhánh công khai tại kênh (chỉ khi Admin chủ động bật channel_public)
+        # 3. Nhánh công khai tại kênh (mặc định: xóa tin vi phạm xong gửi cảnh báo công khai tag trực tiếp người gửi)
         if mode == "channel_public":
+            public_content = f"🚫 {message.author.mention} Từ/cụm từ bạn vừa gửi **không được phép nhắn trong server**!"
+            if delete_err:
+                public_content += f"\n⚠️ {delete_err}"
             kwargs = {
-                "content": message.author.mention,
+                "content": public_content,
                 "embed": embed,
-                "allowed_mentions": discord.AllowedMentions(users=True),
+                "allowed_mentions": discord.AllowedMentions(users=True, roles=False, everyone=False),
             }
             if del_sec > 0:
                 kwargs["delete_after"] = del_sec
@@ -601,6 +655,10 @@ class WordGuardCog(commands.Cog, name="WordGuard"):
         if not cfg.get("enabled", True):
             return False
 
+        # 1. Miễn trừ Owner cố định (944428607642664972 / OWNER_ID / Co-Owner / guild.owner_id)
+        if cfg.get("exempt_owner", True) and is_word_guard_owner(message.author, message.guild, self.bot):
+            return False
+
         # Bỏ qua nếu kênh nằm trong danh sách miễn trừ
         exempt_chs = set(str(c) for c in (cfg.get("exempt_channel_ids") or []))
         if str(message.channel.id) in exempt_chs:
@@ -616,13 +674,13 @@ class WordGuardCog(commands.Cog, name="WordGuard"):
         if not hits:
             return False
 
-        # 1. Xóa tin nhắn vi phạm để tránh Discord quét
+        # 2. Xóa ngay tin nhắn vi phạm (bắt lỗi an toàn nếu tin đã bị xóa trước hoặc thiếu quyền)
         delete_err = ""
         if cfg.get("delete_message", True):
             try:
                 await message.delete()
             except discord.Forbidden:
-                delete_err = "Bot **THIẾU QUYỀN Quản lý tin nhắn (Manage Messages)** ở kênh này nên không xóa được tin!"
+                delete_err = "Bot **thiếu quyền Quản lý tin nhắn (Manage Messages)** ở kênh này nên không xóa được tin!"
                 print(f"⚠️ [WordGuard] Thiếu quyền xóa tin nhắn trong #{getattr(message.channel, 'name', '?')}")
             except discord.NotFound:
                 pass
@@ -630,7 +688,7 @@ class WordGuardCog(commands.Cog, name="WordGuard"):
                 delete_err = f"Không xóa được tin nhắn ({e})"
                 print(f"⚠️ [WordGuard] Không thể xóa tin nhắn trong #{getattr(message.channel, 'name', '?')}: {e}")
 
-        # 2. Tạo Embed & gửi thông báo theo chế độ riêng tư/công khai đã chọn
+        # 3. Gửi thông báo công khai tại kênh (hoặc chế độ đã chọn) — không lặp nguyên văn từ nhạy cảm
         embed = self._build_notice_embed(message, cfg, hits)
         await self._dispatch_notice(message, cfg, embed, delete_err=delete_err)
         return True

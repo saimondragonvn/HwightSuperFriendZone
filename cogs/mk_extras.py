@@ -16,7 +16,7 @@ import re
 import json
 import time
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import discord
 from discord.ext import commands
@@ -168,33 +168,101 @@ def build_welcome_embed(member: discord.Member, cfg: Dict[str, Any]) -> discord.
     return embed
 
 
+def match_auto_reply(content: str, words: Dict[str, str]) -> Optional[Tuple[str, str]]:
+    """
+    Khớp từ hoặc cụm từ nằm TRONG tin nhắn (không còn bắt buộc nhắn riêng lẻ 1 từ).
+    - Ưu tiên cụm từ dài hơn khớp trước (VD: 'mua nitro' ưu tiên hơn 'nitro').
+    - Tự động dùng ranh giới từ Unicode (?<!\\w)...(?!\\w) để 'hi'/'ok'/'giá' khớp trong câu
+      ('shop ơi giá sao ạ?') mà không nhận nhầm trong chữ khác ('nhiều', 'giáo viên').
+    - Hỗ trợ cú pháp *từ* nếu muốn khớp cả khi dính liền trong chữ khác (raw substring).
+    """
+    if not content or not words:
+        return None
+    text_norm = re.sub(r"\s+", " ", content.strip().lower())
+    if not text_norm:
+        return None
+
+    # Ưu tiên cụm từ dài nhất trước
+    sorted_items = sorted(
+        ((str(k).strip().lower(), str(v)) for k, v in words.items() if str(k).strip() and str(v).strip()),
+        key=lambda kv: len(kv[0]),
+        reverse=True,
+    )
+
+    # 1. Khớp chính xác toàn tin nhắn (kể cả khi bỏ dấu câu cuối)
+    stripped_whole = text_norm.strip(" !?.,~")
+    for trig, resp in sorted_items:
+        raw_t = trig.strip("*")
+        if not raw_t:
+            continue
+        if text_norm == raw_t or stripped_whole == raw_t:
+            return trig, resp
+
+    # 2. Khớp từ / cụm từ nằm bất kỳ đâu trong tin nhắn
+    for trig, resp in sorted_items:
+        # Cho phép gộp nhiều biến thể bằng dấu phẩy hoặc dấu chấm phẩy nếu có (chỉ khi không có dấu * raw)
+        is_wildcard = trig.startswith("*") or trig.endswith("*")
+        raw_t = trig.strip("*").strip()
+        if not raw_t:
+            continue
+        norm_t = re.sub(r"\s+", " ", raw_t)
+
+        if is_wildcard:
+            if norm_t in text_norm:
+                return trig, resp
+            continue
+
+        parts = norm_t.split(" ")
+        body_pat = r"\s+".join(re.escape(p) for p in parts if p)
+        if not body_pat:
+            continue
+        start_bound = r"(?<!\w)" if re.match(r"^\w", norm_t) else ""
+        end_bound = r"(?!\w)" if re.search(r"\w$", norm_t) else ""
+        if re.search(f"{start_bound}{body_pat}{end_bound}", text_norm, flags=re.IGNORECASE):
+            return trig, resp
+
+    return None
+
+
 # =============================================================================
 # III. COG
 # =============================================================================
 class MKExtras(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self._word_cooldown: Dict[int, float] = {}
+        self._word_cooldown: Dict[Tuple[int, str], float] = {}
 
-    # ---------------- Phản hồi tự động theo từ khóa ----------------
+    # ---------------- Phản hồi tự động theo từ khóa / cụm từ ----------------
     @commands.Cog.listener("on_message")
     async def auto_word_reply(self, message: discord.Message):
         if message.author.bot or not message.guild or not message.content:
             return
         content = message.content.strip()
-        if content.startswith((".", ">")) or len(content) > 100:
+        if not content or content.startswith((".", ">")) or len(content) > 1500:
             return
         words = load_store()["words"]
         if not words:
             return
-        key = re.sub(r"\s+", " ", content.lower()).strip(" !?.,~")
-        resp = words.get(content.lower()) or words.get(key)
-        if not resp:
+        # Không tự rep nếu tin nhắn đó sắp bị WordGuard xóa (với người không phải Owner)
+        try:
+            from cogs.word_guard import get_word_guard_config, find_banned_matches, is_word_guard_owner
+            wg_cfg = get_word_guard_config(message.guild.id)
+            if wg_cfg.get("enabled", True) and wg_cfg.get("delete_message", True):
+                if not (wg_cfg.get("exempt_owner", True) and is_word_guard_owner(message.author, message.guild, self.bot)):
+                    if str(message.channel.id) not in set(str(c) for c in (wg_cfg.get("exempt_channel_ids") or [])):
+                        if find_banned_matches(content, wg_cfg.get("rules") or []):
+                            return
+        except Exception:
+            pass
+        matched = match_auto_reply(content, words)
+        if not matched:
             return
+        matched_trig, resp = matched
         now = time.time()
-        if now - self._word_cooldown.get(message.channel.id, 0) < 3:
+        cd_key = (message.channel.id, matched_trig)
+        if now - self._word_cooldown.get(cd_key, 0) < 3:
             return
-        self._word_cooldown[message.channel.id] = now
+        self._word_cooldown[cd_key] = now
         text = resolve_shortcodes(message.guild, resp).replace("{user}", message.author.mention)
         try:
             await message.channel.send(
@@ -208,13 +276,14 @@ class MKExtras(commands.Cog):
 
     @commands.command(name="setword", aliases=["addword"])
     async def cmd_setword(self, ctx: commands.Context, *, content: str = ""):
-        """.setword <từ khóa> | <nội dung phản hồi>"""
+        """.setword <từ khóa / cụm từ> | <nội dung phản hồi>"""
         if not is_staff(ctx.author):
             return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
         if "|" not in content:
             return await ctx.reply(
-                "❌ Cú pháp: `.setword <từ khóa> | <nội dung phản hồi>`\n"
-                "Ví dụ: `.setword kid | :heart: chào bạn nhé` (hỗ trợ `:emoji_server:`, `{user}`)"
+                "❌ Cú pháp: `.setword <từ khóa hoặc cụm từ> | <nội dung phản hồi>`\n"
+                "Ví dụ: `.setword bảng giá | :heart: Xem bảng giá tại #bảng-giá nhé {user}!`\n"
+                "💡 Bot tự trả lời khi tin nhắn **có chứa** từ/cụm từ đó (thêm `*từ*` nếu muốn khớp cả khi dính liền trong chữ khác)."
             )
         trig, resp = content.split("|", 1)
         trig, resp = trig.strip().lower(), resp.strip()
@@ -223,7 +292,7 @@ class MKExtras(commands.Cog):
         store = load_store()
         store["words"][trig[:100]] = resp[:1900]
         save_store(store)
-        await ctx.reply(f"✅ Đã lưu phản hồi tự động: khi ai nhắn `{trig}` bot sẽ trả lời.")
+        await ctx.reply(f"✅ Đã lưu phản hồi tự động: khi tin nhắn có chứa **`{trig}`** bot sẽ tự động trả lời.")
 
     @commands.command(name="xword", aliases=["delword"])
     async def cmd_xword(self, ctx: commands.Context, *, trigger: str = ""):

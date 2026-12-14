@@ -934,7 +934,9 @@ def auto_cleanup_and_migrate_host_files():
 ALLOWED_COGS = [
     "ai_chatbot",
     "anti_alt",
+    "anti_raid_scam",
     "autoboost",
+    "host_renewal",
     "mk_extras",
     "product_panel",
     "security_ticket_secret",
@@ -1263,7 +1265,10 @@ DEFAULT_COMMAND_LEVELS = {
     "setbannerbanggia": 2, "bannerbanggia": 2, "setbanner": 2,
     "emojiserver": 2, "listemoji": 2, "emojis": 2,
     "setup_baybot": 3, "setupbaybot": 3, "setbaybot": 3, "baybot": 3,
-    "unset_baybot": 3, "tatbaybot": 3, "delbaybot": 3,
+    "setup_antiraid": 3, "setupantiraid": 3, "create_trap_channel": 3, "taokenhchongspam": 3,
+    "unset_baybot": 3, "tatbaybot": 3, "delbaybot": 3, "unset_antiraid": 3,
+    "raidmode": 3, "antiraidmode": 3, "antiraidwl": 3, "whitelistraid": 3, "baybotwl": 3,
+    "giahan": 4, "renew": 4, "hostrenew": 4, "nhacgiahan": 4,
     "setcmdperm": 3, "setperm": 3, "cmdperm": 3, "cmdperms": 3, "listperms": 3,
     "resetcmdperm": 3, "disablecmd": 3, "enablecmd": 3, "resetallperms": 3,
 
@@ -6719,8 +6724,12 @@ async def on_message(message: discord.Message):
     content_raw = message.content.strip()
     content_lower = content_raw.lower()
 
-    # 1. HỆ THỐNG ANTI-SPAM (Quá 5 tin nhắn / 4 giây)
-    if not message.author.guild_permissions.manage_messages:
+    # 1. HỆ THỐNG ANTI-SPAM (Quá 5 tin nhắn / 4 giây — luôn miễn trừ Owner Bot & Chủ Server)
+    _env_owner_raw = (os.getenv("OWNER_ID") or "").strip()
+    _fixed_owners = {BOT_OWNER_ID, CO_OWNER_ID, message.guild.owner_id}
+    if _env_owner_raw.isdigit():
+        _fixed_owners.add(int(_env_owner_raw))
+    if message.author.id not in _fixed_owners and not message.author.guild_permissions.manage_messages:
         user_times = spam_tracker[(message.guild.id, message.author.id)]
         user_times.append(now_ts)
         if len(user_times) >= 5 and (now_ts - user_times[0]) <= 4.0:
@@ -6738,55 +6747,7 @@ async def on_message(message: discord.Message):
             await message.channel.send(embed=warn_embed, delete_after=6)
             return
 
-    # 1.2 HỆ THỐNG ANTI-SCAM, CHAT NUKE & ANTI MRBEAST SCAM BOTS
-    if not message.author.guild_permissions.administrator:
-        SCAM_KEYWORDS = [
-            "mrbeast", "mr. beast", "mr beast", "giveaway $", "free nitro",
-            "nitro free", "claim nitro", "discord-nitro", "steam-nitro",
-            "discorcl", "dlscord", "steamcommunity-trade", "trade-offer",
-            "gift nitro", "tặng nitro", "nhận nitro miễn phí"
-        ]
-        has_scam_keyword = any(kw in content_lower for kw in SCAM_KEYWORDS)
-        has_suspicious_link = "http://" in content_lower or "https://" in content_lower
-        has_mass_mention = len(message.mentions) >= 5 or ("@everyone" in content_raw and not message.author.guild_permissions.mention_everyone)
-
-        if has_scam_keyword and (has_suspicious_link or "@everyone" in content_raw or "@here" in content_raw):
-            try:
-                await message.delete()
-            except Exception:
-                pass
-            try:
-                await message.author.timeout(timedelta(minutes=30), reason="Anti-Scam / Anti MrBeast Scam")
-            except Exception:
-                pass
-            alert = discord.Embed(
-                title="🚨 PHÁT HIỆN TIN NHẮN LỪA ĐẢO / ANTI-SCAM TRIGGERED",
-                description=(
-                    f"⛔ Đã xóa tin nhắn spam scam từ {message.author.mention}!\n"
-                    f"┃ ➡️ **Dấu hiệu:** Chứa từ khóa/link lừa đảo (Fake Nitro, MrBeast quà tặng giả).\n"
-                    f"┃ ➡️ **Xử lý:** Xóa tin nhắn & Tạm khóa chat (Timeout) 30 phút."
-                ),
-                color=COLOR_DANGER,
-            )
-            await message.channel.send(embed=alert, delete_after=10)
-            return
-
-        if has_mass_mention and not message.author.guild_permissions.manage_messages:
-            try:
-                await message.delete()
-            except Exception:
-                pass
-            try:
-                await message.author.timeout(timedelta(minutes=15), reason="Anti-Nuke: Mass Mention Spam")
-            except Exception:
-                pass
-            alert = discord.Embed(
-                title="🚨 CẢNH BÁO ANTI-NUKE MASS MENTION",
-                description=f"⛔ Đã chặn và khóa chat {message.author.mention} do gắn thẻ quá nhiều người cùng lúc!",
-                color=COLOR_DANGER,
-            )
-            await message.channel.send(embed=alert, delete_after=6)
-            return
+    # 1.2 Anti-Scam MrBeast / Cross-Channel Raid / Honeypot được xử lý tập trung tại cogs/anti_raid_scam.py
 
     # 2. TỰ ĐỘNG BẮT TIN NHẮN "+1 legit ..."
     if content_lower.startswith("+1 legit") or "+1 legit " in content_lower:
@@ -6916,51 +6877,11 @@ async def on_message(message: discord.Message):
             except Exception as e:
                 print(f"⚠️ Lỗi cú pháp cộng/trừ tiền nhanh: {e}")
 
-    # 2.2B TỰ ĐỘNG BẪY VÀ TRỪNG PHẠT BOT SPAM (KÊNH HONEYPOT CHỐNG SPAM)
+    # 2.2B Kênh Bẫy Bot Spam (Honeypot) được xử lý tập trung tại cogs/anti_raid_scam.py (miễn trừ Owner + xóa tin toàn server)
     settings = get_guild_settings(message.guild.id)
     baybot_ch_id = settings.get("baybot_channel_id", 0)
-    if baybot_ch_id and message.channel.id == baybot_ch_id:
-        if message.author.id != bot.user.id:
-            # 1. Xóa tức thì trong 0.1s
-            try:
-                await message.delete()
-            except Exception:
-                pass
-
-            # Kiểm tra miễn trừ: Server Owner hoặc QTV cấp cao
-            user_lvl = get_user_perm_level(message.author)
-            if user_lvl >= 3 or (message.guild and message.author.id == message.guild.owner_id):
-                try:
-                    await message.channel.send(
-                        f"⚠️ <@{message.author.id}> Bạn là Quản trị viên nhưng đây là **Kênh Bẫy Bot Spam**, tin nhắn đã bị xóa tự động để giữ kênh an toàn!",
-                        delete_after=6
-                    )
-                except Exception:
-                    pass
-                return
-
-            # 2. Trừng phạt: Auto Kick khỏi server ngay lập tức
-            try:
-                try:
-                    dm_embed = discord.Embed(
-                        title="⛔ BẠN ĐÃ BỊ KICK KHỎI SERVER!",
-                        description=(
-                            f"Bạn đã bị kick khỏi server **{message.guild.name}** do gửi tin nhắn vào **Kênh Bẫy Bot Spam** (`#{message.channel.name}`).\n\n"
-                            "💬 *Ghi chú dành cho người thật: Nếu bạn lỡ tay gửi nhầm tin nhắn vào đây và bị kick, bạn hoàn toàn có thể lấy link mời để vào lại server bình thường và lưu ý không chat ở đây nữa nhé!*"
-                        ),
-                        color=COLOR_DANGER,
-                        timestamp=datetime.now(VN_TZ)
-                    )
-                    await message.author.send(embed=dm_embed)
-                except Exception:
-                    pass
-
-                await message.author.kick(reason=f"⛔ Hệ Thống Bẫy Bot Spam: Gửi tin nhắn vào #{message.channel.name}")
-                print(f"🚨 [BAY BOT SPAM] Đã Kick thành công {message.author} ({message.author.id}) tại {message.guild.name}")
-            except Exception as e:
-                print(f"⚠️ [BAY BOT SPAM] Lỗi khi kick {message.author}: {e}")
-
-            return
+    if baybot_ch_id and message.channel.id == baybot_ch_id and message.author.id not in _fixed_owners:
+        return
 
     # 3. TÍNH TOÁN THÔNG MINH KHÔNG CẦN LỆNH (AUTO INLINE CALCULATOR)
     if not content_raw.startswith((".", ">")):
@@ -11818,105 +11739,8 @@ async def cmd_sepay(ctx: commands.Context):
 
 
 # =============================================================================
-# X. HỆ THỐNG BẪY BOT SPAM & CHỐNG NUKE
+# X. HỆ THỐNG CHỐNG NUKE (LỆNH BẪY BOT SPAM ĐÃ CHUYỂN SANG cogs/anti_raid_scam.py)
 # =============================================================================
-
-@bot.command(name="setup_baybot", aliases=["setupbaybot", "setbaybot", "setuphoneypot", "baybot"])
-async def cmd_setup_baybot(ctx: commands.Context, channel: discord.TextChannel = None):
-    """
-    Thiết lập kênh Bẫy Bot Spam (Honeypot Channel) tự động Auto-Kick 100%.
-    - Cú pháp: .setup_baybot [#kênh]
-    - Nếu không gắn kênh, bot sẽ tự động tạo kênh: 🚫・bay-bot-cam-chat
-    """
-    user_lvl = get_user_perm_level(ctx.author)
-    if user_lvl < 3 and (ctx.guild and ctx.author.id != ctx.guild.owner_id):
-        return await ctx.reply("⛔ **Bạn không có quyền dùng lệnh này!** (Yêu cầu quyền Administrator hoặc Quản trị viên).")
-
-    target_ch = channel
-
-    # Nếu không truyền kênh -> tự động tạo kênh chuẩn bẫy bot
-    if not target_ch:
-        ch_name = "bay-bot-cam-chat"
-        existing = discord.utils.get(ctx.guild.text_channels, name=ch_name) or discord.utils.get(ctx.guild.text_channels, name=f"🚫・{ch_name}")
-        if existing:
-            target_ch = existing
-        else:
-            try:
-                overwrites = {
-                    ctx.guild.default_role: discord.PermissionOverwrite(
-                        view_channel=True,
-                        send_messages=True,
-                        read_message_history=True,
-                        add_reactions=False
-                    ),
-                    ctx.guild.me: discord.PermissionOverwrite(
-                        view_channel=True,
-                        send_messages=True,
-                        manage_messages=True,
-                        embed_links=True
-                    )
-                }
-                target_ch = await ctx.guild.create_text_channel(
-                    name=f"🚫・{ch_name}",
-                    topic="KÊNH BẪY BOT SPAM - NGHIÊM CẤM NHẮN TIN - AUTO KICK 100%",
-                    overwrites=overwrites,
-                    reason="Thiết lập kênh bẫy bot spam tự động"
-                )
-            except Exception as e:
-                return await ctx.reply(f"❌ Không thể tự động tạo kênh: {e}. Vui lòng tự tạo kênh và gõ: `.setup_baybot #kênh`")
-
-    with get_db() as conn:
-        conn.execute(
-            "UPDATE store_settings SET baybot_channel_id = ? WHERE guild_id = ?",
-            (target_ch.id, ctx.guild.id)
-        )
-        conn.commit()
-
-    # Tạo Embed thông báo chuẩn y hệt mẫu ảnh
-    embed = discord.Embed(
-        title="⚠️ KÊNH BẪY BOT SPAM - NGHIÊM CẤM NHẮN TIN ⚠️",
-        description=(
-            "🚨 **CẢNH BÁO CHO MỌI THÀNH VIÊN VÀ TÀI KHOẢN BOT SPAM:**\n\n"
-            "Kênh này được thiết lập để **tự động bắt và thanh lọc các tài khoản bot rải link lừa đảo** (Nitro fake, tặng tiền MrBeast, Steam hack...).\n"
-            "────────────────────────────────────────\n\n"
-            "❌ **QUY TẮC BẮT BUỘC:**\n"
-            "> 🚫 **TUYỆT ĐỐI KHÔNG GỬI BẤT KỲ TIN NHẮN NÀO VÀO ĐÂY!**\n\n"
-            "⚡ **HỆ THỐNG TRỪNG PHẠT TỰ ĐỘNG:**\n"
-            "• Tin nhắn sẽ bị **XÓA TỨC THÌ trong 0.1 giây**.\n"
-            "• Người gửi sẽ bị **AUTO-KICK RA KHỎI SERVER NGAY LẬP TỨC!**\n"
-            "────────────────────────────────────────\n\n"
-            "💬 *Ghi chú dành cho người thật:* Nếu bạn lỡ tay gửi nhầm tin nhắn vào đây và bị kick, bạn hoàn toàn có thể lấy link mời để vào lại server bình thường và lưu ý không chat ở đây nữa nhé!"
-        ),
-        color=0xE74C3C,
-        timestamp=datetime.now(VN_TZ)
-    )
-    embed.set_thumbnail(url="https://cdn-icons-png.flaticon.com/512/564/564619.png")
-    embed.set_footer(
-        text=f"The Command Line ⚙ • Hệ Thống Bảo Vệ Server Tự Động • {bot.user.name}",
-        icon_url=bot.user.display_avatar.url
-    )
-
-    try:
-        pinned_msg = await target_ch.send(embed=embed)
-        await pinned_msg.pin(reason="Ghim bảng cảnh báo kênh bẫy bot spam")
-    except Exception as e:
-        print(f"⚠️ Không thể ghim tin nhắn bẫy bot: {e}")
-
-    if target_ch.id != ctx.channel.id:
-        await ctx.reply(f"✅ Đã thiết lập thành công **Kênh Bẫy Bot Spam** tại {target_ch.mention}!")
-
-
-@bot.command(name="unset_baybot", aliases=["tatbaybot", "delbaybot", "unsethoneypot"])
-async def cmd_unset_baybot(ctx: commands.Context):
-    """Hủy kích hoạt Kênh Bẫy Bot Spam: .unset_baybot"""
-    user_lvl = get_user_perm_level(ctx.author)
-    if user_lvl < 3 and (ctx.guild and ctx.author.id != ctx.guild.owner_id):
-        return await ctx.reply("⛔ **Bạn không có quyền dùng lệnh này!**")
-
-    with get_db() as conn:
-        conn.execute("UPDATE store_settings SET baybot_channel_id = 0 WHERE guild_id = ?", (ctx.guild.id,))
-        conn.commit()
-    await ctx.reply("🛑 Đã tắt hệ thống Kênh Bẫy Bot Spam của Server!")
 
 
 @bot.command(name="antinuke", aliases=["antiraid"])

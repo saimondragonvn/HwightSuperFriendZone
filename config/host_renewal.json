@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "host_name": "KataBump Host",
+  "panel_url": "https://dashboard.katabump.com/",
+  "cycle_days": 4,
+  "last_renewed_at": "2026-12-14 19:50:00",
+  "next_due_at": "2026-12-18 19:50:00",
+  "remind_before_hours": [24, 6, 1],
+  "sent_milestones": [],
+  "last_overdue_ping_at": "",
+  "snooze_until": "",
+  "dm_owner": true,
+  "channel_id": "0"
+}

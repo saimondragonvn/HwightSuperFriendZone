@@ -48,6 +48,22 @@ docker compose up -d --build
 
 ---
 
-## 4. Khôi phục DB cũ & Bật Auto-Backup chống quên renew host
+## 4. Khôi phục DB cũ, Nhắc gia hạn 4 ngày & Kết nối Host MCP
 - Nếu còn file `bot_data.db` trên máy: vào Web Dashboard → **Host & Backup** → **Khôi phục** → chọn `bot_data.db` (hoặc gõ `.restoredb` kèm file trong Discord).
-- **Bật Auto-Backup**: vào **Host & Backup** → chọn **1 kênh Discord riêng tư** → đặt chu kỳ `24` giờ → **Lưu lịch Backup**. Mỗi ngày bot tự nén `.zip` (`bot_data.db` + toàn bộ `config/*.json` + `data/*.json`) gửi thẳng lên kênh đó để sau này có quên renew host cũng không mất dữ liệu!
+- **Bật Auto-Backup**: vào **Host & Backup** → chọn **1 kênh Discord riêng tư** → đặt chu kỳ `24` giờ → **Lưu lịch Backup**.
+- **Nhắc gia hạn Host KataBump mỗi 4 ngày**: bot tự động DM nhắc Owner trước `24h`, `6h`, `1h` và khi đến hạn (có nút `✅ Đã Gia Hạn (+4 ngày)`). Xem nhanh bằng `.giahan` hoặc `/host-renewal`.
+- **Kết nối Host MCP (`hwight-host-mcp`) để AI tự cập nhật & restart bot từ xa**:
+  1. Upload `deploy_code_only.zip` lên KataBump **1 lần duy nhất** và Restart bot để bật API `/dash/api/host/*` & `/mcp`.
+  2. Gõ `.dashboard` trên Discord lấy link (VD: `http://<ip>:<port>/dash/?key=<SECRET>`).
+  3. Điền vào `.env` trên máy local:
+     - Cách 1 (Qua Bot Dashboard): `HOST_DASHBOARD_URL=http://<ip>:<port>` và `HOST_DASHBOARD_KEY=<SECRET>`.
+     - Cách 2 (Qua Pterodactyl / KataBump API — hoạt động cả khi bot tắt): `PTERO_PANEL_URL=https://dashboard.katabump.com`, `PTERO_API_KEY=<ptlc_...>`, `PTERO_SERVER_ID=<id>`.
+  4. Khởi động lại MCP trong IDE là AI có thể gọi `host_deploy_code`, `host_reload_cog`, `host_restart`, `host_test_ai` trực tiếp!
+
+---
+
+## 5. Xử lý Google Gemini HTTP 403 trên Host EU (KataBump)
+- Từ bản `v1.4.0-antifreeze`, bot tự động **ép IPv4**, nhận diện HTML `Error 403 (Forbidden)!!1` (không khóa nhầm Gemini API Key), và **tự động chuyển sang chuỗi dự phòng** (`Custom OpenAI` → `Groq` → `OpenRouter` → `Pollinations Free AI`) để AI Agent luôn tự chat bình thường.
+- Nếu muốn dùng **chính chủ Google Gemini** trên host EU bị Google chặn địa lý:
+  1. Dán `cloudflare_gemini_proxy.js` lên **Cloudflare Workers** (miễn phí, bật **Smart Placement**), lấy URL `https://<worker>.workers.dev` điền vào `GEMINI_BASE_URL` trong `.env` hoặc Web Dashboard → **AI & Gemini Keys**.
+  2. Hoặc thêm `GROQ_API_KEY` / `OPENROUTER_API_KEY` vào `.env` hoặc Web Dashboard để dự phòng siêu tốc.

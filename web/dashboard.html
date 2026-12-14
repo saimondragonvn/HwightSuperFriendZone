@@ -445,7 +445,7 @@ async function pgOverview(v){
   );
 }
 
-/* ---------- 2B. AI & GEMINI MULTI-KEY POOL ---------- */
+/* ---------- 2B. AI & GEMINI MULTI-KEY POOL + FALLBACK ---------- */
 async function pgAi(v){
   const d = await api('/ai/keys');
   const rt = d.runtime || {};
@@ -454,6 +454,15 @@ async function pgAi(v){
   const taKeys = el('textarea',{class:'mono',style:'min-height:110px',placeholder:'Dán nhiều Gemini API Key vào đây (mỗi dòng 1 key)...'});
   const inBase = el('input',{type:'text',class:'mono',placeholder:'https://your-worker.workers.dev (bỏ trống = gọi trực tiếp Google)',value:rt.gemini_base_url||''});
   const inProxy = el('input',{type:'text',class:'mono',placeholder:'http://user:pass@ip:port (tùy chọn)',value:rt.gemini_proxy||''});
+  const chkIpv4 = el('input',{type:'checkbox'}); chkIpv4.checked = (rt.force_ipv4 !== '0');
+  const chkFreeFb = el('input',{type:'checkbox'}); chkFreeFb.checked = (rt.enable_free_fallback !== '0');
+  const inOrKey = el('input',{type:'text',class:'mono',placeholder:'sk-or-v1-... (tùy chọn OpenRouter)',value:rt.openrouter_api_key||''});
+  const inOrModel = el('input',{type:'text',class:'mono',placeholder:'google/gemini-2.0-flash-001',value:rt.openrouter_model||'google/gemini-2.0-flash-001'});
+  const inGroqKey = el('input',{type:'text',class:'mono',placeholder:'gsk_... (tùy chọn Groq miễn phí, cực nhanh)',value:rt.groq_api_key||''});
+  const inGroqModel = el('input',{type:'text',class:'mono',placeholder:'llama-3.3-70b-versatile',value:rt.groq_model||'llama-3.3-70b-versatile'});
+  const inCustUrl = el('input',{type:'text',class:'mono',placeholder:'https://your-openai-compat/v1 (tùy chọn)',value:rt.custom_ai_base_url||''});
+  const inCustKey = el('input',{type:'text',class:'mono',placeholder:'API key cho Custom Endpoint (tùy chọn)',value:rt.custom_ai_api_key||''});
+  const inCustModel = el('input',{type:'text',class:'mono',placeholder:'gpt-4o-mini / model id',value:rt.custom_ai_model||''});
 
   const tbl = keys.length ? el('div',{class:'tbl-wrap'}, el('table',{},
     el('thead',{},el('tr',{},el('th',{},'#'),el('th',{},'Key'),el('th',{},'Trạng thái'),el('th',{},'Gọi / OK'),el('th',{},'Lỗi gần nhất'))),
@@ -469,9 +478,9 @@ async function pgAi(v){
   v.replaceChildren(
     el('div',{class:'grid g4',style:'margin-bottom:14px'},
       el('div',{class:'card'},el('div',{class:'stat'},d.total_keys||0,el('small',{},'Tổng Gemini Keys'))),
-      el('div',{class:'card'},el('div',{class:'stat'},d.active||0,el('small',{},'Đang sẵn sàng (Round-Robin)'))),
-      el('div',{class:'card'},el('div',{class:'stat'},d.cooldown||0,el('small',{},'Cooldown 429'))),
-      el('div',{class:'card'},el('div',{class:'stat'},d.region_blocked?'BLOCK':'OK',el('small',{},d.region_blocked?'IP host bị chặn vùng':'Model: '+(d.default_model||'-'))))
+      el('div',{class:'card'},el('div',{class:'stat'},d.active||0,el('small',{},'Sẵn sàng · '+(d.engine_version||'')))),
+      el('div',{class:'card'},el('div',{class:'stat'},d.last_provider||'gemini',el('small',{},'Provider hoạt động gần nhất'))),
+      el('div',{class:'card'},el('div',{class:'stat'},d.region_blocked?'FALLBACK':'OK',el('small',{},d.region_blocked?'IP host bị chặn 403 → Đang dùng Fallback':'Model: '+(d.default_model||'-'))))
     ),
     el('div',{class:'grid split'},
       el('div',{},
@@ -502,21 +511,50 @@ async function pgAi(v){
       ),
       el('div',{},
         el('div',{class:'card'},
-          el('h2',{},'Proxy / Bypass chặn vùng host EU',
-            d.region_blocked ? el('span',{class:'pill warn'},'Cần Proxy/Worker') : el('span',{class:'pill ok'},'OK')
+          el('h2',{},'Chống HTTP 403 & Chuỗi Dự Phòng AI (Multi-Provider)',
+            d.region_blocked ? el('span',{class:'pill warn'},'Đang Fallback') : el('span',{class:'pill ok'},'OK')
           ),
+          d.last_error_summary ? el('div',{class:'hint mono',style:'margin-bottom:8px;color:#fbbf24'},'Gần nhất: '+d.last_error_summary) : false,
+          el('label',{class:'chk'}, chkIpv4, 'Ép kết nối IPv4 (tránh dải IPv6 KataBump/OVH bị Google chặn 403)'),
+          el('label',{class:'chk'}, chkFreeFb, 'Bật Free AI Fallback tự động (không cần Key, không bị chặn vùng EU)'),
           el('label',{},'GEMINI_BASE_URL (Cloudflare Worker Reverse Proxy)'), inBase,
           el('label',{},'HTTP/HTTPS Proxy (tùy chọn)'), inProxy,
-          el('div',{class:'hint',style:'margin-top:6px'},'Dùng file cloudflare_gemini_proxy.js (10 dòng) dán lên Cloudflare Workers Free → dán link vào GEMINI_BASE_URL để toàn bộ key Gemini chạy mượt trên host EU.'),
+          el('div',{class:'grid g2',style:'margin-top:6px'},
+            el('div',{},el('label',{},'Groq API Key (dự phòng siêu nhanh)'), inGroqKey),
+            el('div',{},el('label',{},'Groq Model'), inGroqModel)
+          ),
+          el('div',{class:'grid g2',style:'margin-top:6px'},
+            el('div',{},el('label',{},'OpenRouter API Key'), inOrKey),
+            el('div',{},el('label',{},'OpenRouter Model'), inOrModel)
+          ),
+          el('div',{class:'grid g3',style:'margin-top:6px'},
+            el('div',{},el('label',{},'Custom OpenAI URL'), inCustUrl),
+            el('div',{},el('label',{},'Custom API Key'), inCustKey),
+            el('div',{},el('label',{},'Custom Model'), inCustModel)
+          ),
+          el('div',{class:'hint',style:'margin-top:6px'},'Nếu host KataBump bị Google trả 403 HTML: bot tự chuyển sang Custom → Groq → OpenRouter → Free AI Fallback để AI Agent luôn chat mượt!'),
           el('div',{class:'row',style:'margin-top:12px'},
             el('button',{class:'btn',type:'button',onclick:async()=>{
-              const r = await api('/ai/config','POST',{gemini_base_url:inBase.value.trim(), gemini_proxy:inProxy.value.trim()});
-              toast('Đã lưu (' + (r.models_synced||0) + ' models)'); pgAi(v);
+              const r = await api('/ai/config','POST',{
+                gemini_base_url:inBase.value.trim(),
+                gemini_proxy:inProxy.value.trim(),
+                force_ipv4:chkIpv4.checked?'1':'0',
+                enable_free_fallback:chkFreeFb.checked?'1':'0',
+                groq_api_key:inGroqKey.value.trim(),
+                groq_model:inGroqModel.value.trim(),
+                openrouter_api_key:inOrKey.value.trim(),
+                openrouter_model:inOrModel.value.trim(),
+                custom_ai_base_url:inCustUrl.value.trim(),
+                custom_ai_api_key:inCustKey.value.trim(),
+                custom_ai_model:inCustModel.value.trim(),
+              });
+              toast('Đã lưu (' + (r.models_synced||0) + ' Gemini models)'); pgAi(v);
             }},'Lưu & Sync Model'),
             el('button',{class:'btn ghost',type:'button',onclick:async()=>{
               const r = await api('/ai/test','POST',{});
               toast('OK (' + r.model + ' · ' + r.latency_ms + 'ms): ' + r.reply);
-            }},'Test Gemini')
+              pgAi(v);
+            }},'Test AI Live')
           )
         )
       )
@@ -2080,14 +2118,15 @@ async function pgChannelsHub(v){
       const box = el('div');
       function drawW(){
         box.replaceChildren(...items.map((it,i)=>{
-          const t=el('input',{type:'text',placeholder:'Từ khóa',value:it.trigger||''}); t.oninput=()=>it.trigger=t.value;
-          const rp=el('input',{type:'text',placeholder:'Trả lời',value:it.response||''}); rp.oninput=()=>it.response=rp.value;
+          const t=el('input',{type:'text',placeholder:'Từ hoặc cụm từ (VD: bảng giá, *nitro*)',value:it.trigger||''}); t.oninput=()=>it.trigger=t.value;
+          const rp=el('input',{type:'text',placeholder:'Nội dung tự động trả lời ({user}, :emoji:)',value:it.response||''}); rp.oninput=()=>it.response=rp.value;
           return el('div',{class:'row',style:'margin-bottom:6px'}, t, rp, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{items.splice(i,1);drawW();}},'✕'));
         }));
       }
       drawW();
       body.replaceChildren(el('div',{class:'card'},
-        el('h2',{},'Phản hồi tự động', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{items.push({trigger:'',response:''});drawW();}},'+ Thêm')),
+        el('h2',{},'Phản hồi tự động (Khớp từ & cụm từ trong câu)', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{items.push({trigger:'',response:''});drawW();}},'+ Thêm')),
+        el('div',{class:'hint',style:'margin-bottom:10px'},'Tự động rep khi tin nhắn CÓ CHỨA từ hoặc cụm từ khóa (ưu tiên cụm từ dài nhất, cooldown 3s). Dùng *từ* nếu muốn khớp cả khi dính liền trong chữ khác.'),
         box,
         el('div',{style:'margin-top:10px'}, el('button',{class:'btn',type:'button',onclick:async()=>{ const j=await api('/words','PUT',{words:items}); toast('Đã lưu '+j.count+' mục'); }},'Lưu'))
       ));
@@ -2119,15 +2158,120 @@ async function pgChannelsHub(v){
 
 /* ---------- 7. SECURITY HUB ---------- */
 async function pgSecurityHub(v){
-  let sub = 'alts';
+  let sub = 'antiraid';
   const nav = el('div',{class:'tabs'});
   const body = el('div');
   async function draw(){
     nav.replaceChildren(
-      el('button',{class:sub==='alts'?'active':'',onclick:()=>{sub='alts';draw();}},'Anti-Alt & IP'),
-      el('button',{class:sub==='wg'?'active':'',onclick:()=>{sub='wg';draw();}},'Từ cấm (Anti-Scan)')
+      el('button',{class:sub==='antiraid'?'active':'',onclick:()=>{sub='antiraid';draw();}},'Chống Spam / Raid MrBeast'),
+      el('button',{class:sub==='wg'?'active':'',onclick:()=>{sub='wg';draw();}},'Từ cấm (Xóa & Báo Công Khai)'),
+      el('button',{class:sub==='alts'?'active':'',onclick:()=>{sub='alts';draw();}},'Anti-Alt & IP')
     );
-    if (sub==='alts'){
+    if (sub==='antiraid'){
+      const res = await api('/guild/'+S.gid+'/antiraid');
+      const c = res.config || {};
+      const en = el('input',{type:'checkbox'}); en.checked = c.enabled !== false;
+      const chTrap = chanSelect(c.trap_channel_id||'0', {none:'— Chưa chọn kênh bẫy —'});
+      const chLog = chanSelect(c.log_channel_id||'0', {none:'— Chưa chọn kênh Log Admin —'});
+      const selTrapAct = el('select',{},
+        el('option',{value:'ban'},'Ban vĩnh viễn + Xóa tin 24h (Mặc định)'),
+        el('option',{value:'kick'},'Kick + Xóa tin toàn server'),
+        el('option',{value:'timeout'},'Timeout 24h + Xóa tin toàn server')
+      );
+      selTrapAct.value = c.trap_action || 'ban';
+      const selScamAct = el('select',{},
+        el('option',{value:'timeout'},'Timeout 24h + Xóa tin (Khuyên dùng)'),
+        el('option',{value:'kick'},'Kick + Xóa tin toàn server'),
+        el('option',{value:'ban'},'Ban + Xóa tin 24h')
+      );
+      selScamAct.value = c.scam_action || 'timeout';
+      const chkBeast = el('input',{type:'checkbox'}); chkBeast.checked = c.detect_mrbeast_scam !== false;
+      const chkCross = el('input',{type:'checkbox'}); chkCross.checked = c.detect_cross_channel_spam !== false;
+      const chkPing = el('input',{type:'checkbox'}); chkPing.checked = c.detect_mass_mention !== false;
+      const chkJoin = el('input',{type:'checkbox'}); chkJoin.checked = c.detect_join_raid !== false;
+      const chkSlow = el('input',{type:'checkbox'}); chkSlow.checked = c.auto_slowmode_on_raid !== false;
+      const inCrossCnt = el('input',{type:'number',class:'mono',min:'2',max:'10',value:c.cross_channel_count||3});
+      const inCrossWin = el('input',{type:'number',class:'mono',min:'3',max:'60',value:c.cross_channel_window_sec||10});
+      const inPurge = el('input',{type:'number',class:'mono',min:'1',max:'60',value:c.purge_minutes||10});
+      const taExtra = el('textarea',{class:'mono',style:'min-height:66px',placeholder:'Từ khóa scam thêm (mỗi dòng 1 từ)...'});
+      taExtra.value = (c.extra_scam_keywords || []).join('\n');
+
+      const incs = c.recent_incidents || [];
+      const incTbl = incs.length ? el('div',{class:'tbl-wrap'}, el('table',{},
+        el('thead',{},el('tr',{},el('th',{},'Giờ'),el('th',{},'Loại'),el('th',{},'User'),el('th',{},'Xử phạt'),el('th',{},'Đã xóa'))),
+        el('tbody',{}, ...incs.slice(0,20).map(it=>el('tr',{},
+          el('td',{class:'mono hint'}, it.time||'-'),
+          el('td',{}, el('span',{class:'pill bad'}, it.type||'RAID')),
+          el('td',{class:'mono'}, it.user_name||it.user_id||'-'),
+          el('td',{}, it.action||'-'),
+          el('td',{class:'mono'}, String(it.deleted||0))
+        )))
+      )) : el('div',{class:'hint'},'Chưa có vụ tấn công nào bị chặn.');
+
+      body.replaceChildren(el('div',{class:'grid split'},
+        el('div',{class:'card'},
+          el('h2',{},'Kênh Bẫy & Chống Raid MrBeast',
+            el('span',{class:'pill '+(c.raid_mode_active?'bad':'ok')}, c.raid_mode_active?'RAID MODE ON':'BẢO VỆ 24/7')
+          ),
+          el('div',{class:'row',style:'margin-bottom:12px'},
+            el('button',{class:'btn',type:'button',onclick:async()=>{
+              const r = await api('/guild/'+S.gid+'/antiraid/create-channels','POST',{action:selTrapAct.value, trap_channel_id:chTrap.value, log_channel_id:chLog.value});
+              toast('Đã tạo/gắn #' + (r.trap_channel?.name||'bay-bot') + ' thành công!');
+              await loadGuild(); draw();
+            }},'⚡ Tạo Kênh Bẫy & Log Tự Động'),
+            el('button',{class:'btn '+(c.raid_mode_active?'ok':'bad')+' ghost',type:'button',onclick:async()=>{
+              const r = await api('/guild/'+S.gid+'/antiraid/raidmode','POST',{enabled:!c.raid_mode_active});
+              toast(r.raid_mode_active?'Đã BẬT Raid Mode':'Đã TẮT Raid Mode & khôi phục '+r.restored_channels+' kênh');
+              draw();
+            }}, c.raid_mode_active?'🔓 Tắt Raid Mode':'🚨 Bật Raid Mode')
+          ),
+          el('label',{class:'chk'}, en, 'Bật hệ thống Chống Spam / Anti-Raid (Luôn bỏ qua Owner)'),
+          el('div',{class:'grid g2'},
+            el('div',{},el('label',{},'Kênh Bẫy Bot Spam (Honeypot)'), chTrap),
+            el('div',{},el('label',{},'Kênh Log Bảo Mật Admin'), chLog)
+          ),
+          el('div',{class:'grid g2',style:'margin-top:6px'},
+            el('div',{},el('label',{},'Phạt vi phạm kênh bẫy'), selTrapAct),
+            el('div',{},el('label',{},'Phạt MrBeast / Spam đa kênh'), selScamAct)
+          ),
+          el('div',{class:'grid g3',style:'margin-top:6px'},
+            el('div',{},el('label',{},'Số kênh spam liên tiếp'), inCrossCnt),
+            el('div',{},el('label',{},'Cửa sổ (giây)'), inCrossWin),
+            el('div',{},el('label',{},'Quét xóa tin (phút)'), inPurge)
+          ),
+          el('label',{class:'chk',style:'margin-top:8px'}, chkBeast, 'Lọc lừa đảo MrBeast / Casino / Crypto / Fake Nitro / Steam'),
+          el('label',{class:'chk'}, chkCross, 'Chặn tài khoản xả tin/ảnh trùng lặp qua nhiều kênh'),
+          el('label',{class:'chk'}, chkPing, 'Chặn spam ping hàng loạt (Mass Mention / @everyone)'),
+          el('label',{class:'chk'}, chkJoin, 'Chặn Join Raid hàng loạt'),
+          el('label',{class:'chk'}, chkSlow, 'Tự bật Slowmode khi >= 3 tài khoản raid cùng lúc'),
+          el('label',{},'Từ khóa scam bổ sung'), taExtra,
+          el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
+            await api('/guild/'+S.gid+'/antiraid','PUT',{
+              ...c,
+              enabled:en.checked,
+              trap_channel_id:chTrap.value,
+              log_channel_id:chLog.value,
+              trap_action:selTrapAct.value,
+              scam_action:selScamAct.value,
+              cross_channel_count:parseInt(inCrossCnt.value||'3',10)||3,
+              cross_channel_window_sec:parseInt(inCrossWin.value||'10',10)||10,
+              purge_minutes:parseInt(inPurge.value||'10',10)||10,
+              detect_mrbeast_scam:chkBeast.checked,
+              detect_cross_channel_spam:chkCross.checked,
+              detect_mass_mention:chkPing.checked,
+              detect_join_raid:chkJoin.checked,
+              auto_slowmode_on_raid:chkSlow.checked,
+              extra_scam_keywords:taExtra.value.split('\n').map(x=>x.trim()).filter(Boolean),
+            });
+            toast('Đã lưu cấu hình Anti-Raid'); draw();
+          }},'Lưu cài đặt Anti-Raid'))
+        ),
+        el('div',{class:'card'},
+          el('h2',{},'Nhật ký Chặn Spam / Raid ('+incs.length+')'),
+          incTbl
+        )
+      ));
+    } else if (sub==='alts'){
       const d = await api('/guild/'+S.gid+'/alts'); const st = d.settings || {}; const dups = d.duplicate_ips || [];
       const en=el('input',{type:'checkbox'}); en.checked=!!st.enabled;
       const chL=chanSelect(st.log_channel_id);
@@ -2155,23 +2299,54 @@ async function pgSecurityHub(v){
       const rules = Array.isArray(cfg.rules) ? cfg.rules : [];
       const en=el('input',{type:'checkbox'}); en.checked=cfg.enabled!==false;
       const del=el('input',{type:'checkbox'}); del.checked=cfg.delete_message!==false;
-      const mode=el('select',{},el('option',{value:'ephemeral_btn'},'Ephemeral Button'),el('option',{value:'automod'},'Discord AutoMod'),el('option',{value:'dm_only'},'DM Only'),el('option',{value:'channel_public'},'Public'));
-      mode.value=cfg.notify_mode||'ephemeral_btn';
+      const exOwner=el('input',{type:'checkbox'}); exOwner.checked=cfg.exempt_owner!==false;
+      const exAdmin=el('input',{type:'checkbox'}); exAdmin.checked=!!cfg.exempt_admins;
+      const maskPub=el('input',{type:'checkbox'}); maskPub.checked=cfg.mask_word_in_public!==false;
+      const autoDel=el('input',{type:'number',class:'mono',min:'0',max:'120',value:cfg.auto_delete_notice_sec??0});
+      const mode=el('select',{},
+        el('option',{value:'channel_public'},'Công khai tại kênh (Xóa & Báo công khai - Mặc định)'),
+        el('option',{value:'ephemeral_btn'},'Ephemeral Button'),
+        el('option',{value:'automod'},'Discord AutoMod'),
+        el('option',{value:'dm_only'},'DM Only')
+      );
+      mode.value=cfg.notify_mode||'channel_public';
       const rBox = el('div');
       function drawR(){
         rBox.replaceChildren(...rules.map((r,i)=>{
           const w=el('input',{type:'text',placeholder:'nitro, acc',value:r.word||''}); w.oninput=()=>r.word=w.value;
-          const s=el('input',{type:'text',placeholder:'Từ thay thế',value:r.suggest||''}); s.oninput=()=>r.suggest=s.value;
-          return el('div',{class:'row',style:'margin-bottom:6px'}, w, s, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{rules.splice(i,1);drawR();}},'✕'));
+          const s=el('input',{type:'text',placeholder:'Từ thay thế an toàn',value:r.suggest||''}); s.oninput=()=>r.suggest=s.value;
+          const m=el('select',{style:'max-width:130px'},el('option',{value:'word'},'Nguyên từ'),el('option',{value:'contains'},'Chứa chuỗi'));
+          m.value=r.match_mode||'word'; m.onchange=()=>r.match_mode=m.value;
+          return el('div',{class:'row',style:'margin-bottom:6px'}, w, s, m, el('button',{class:'btn bad sm fit',type:'button',onclick:()=>{rules.splice(i,1);drawR();}},'✕'));
         }));
       }
       drawR();
       body.replaceChildren(el('div',{class:'card'},
-        el('h2',{},'Lọc từ cấm', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{rules.push({word:'',suggest:'',match_mode:'word'});drawR();}},'+ Thêm')),
-        el('div',{class:'row',style:'margin-bottom:8px'}, el('label',{class:'chk'},en,'Bật'), el('label',{class:'chk'},del,'Xóa tin'), mode),
+        el('h2',{},'Lọc từ cấm (Xóa tin & Trả lời công khai · Bỏ qua Owner)', el('button',{class:'btn ghost sm fit',type:'button',onclick:()=>{rules.push({word:'',suggest:'',match_mode:'word'});drawR();}},'+ Thêm')),
+        el('div',{class:'row',style:'margin-bottom:8px;flex-wrap:wrap'},
+          el('label',{class:'chk'},en,'Bật'),
+          el('label',{class:'chk'},del,'Xóa tin vi phạm'),
+          el('label',{class:'chk'},exOwner,'Bỏ qua Owner (cố định)'),
+          el('label',{class:'chk'},exAdmin,'Bỏ qua Admin'),
+          el('label',{class:'chk'},maskPub,'Che từ nhạy cảm (n***o)')
+        ),
+        el('div',{class:'grid g2',style:'margin-bottom:10px'},
+          el('div',{},el('label',{},'Chế độ thông báo'), mode),
+          el('div',{},el('label',{},'Tự xóa cảnh báo sau (giây · 0 = giữ công khai)'), autoDel)
+        ),
         rBox,
         el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
-          await api('/guild/'+S.gid+'/word-guard','PUT',{...cfg, enabled:en.checked, delete_message:del.checked, notify_mode:mode.value, rules:rules.filter(r=>(r.word||'').trim())});
+          await api('/guild/'+S.gid+'/word-guard','PUT',{
+            ...cfg,
+            enabled:en.checked,
+            delete_message:del.checked,
+            exempt_owner:exOwner.checked,
+            exempt_admins:exAdmin.checked,
+            mask_word_in_public:maskPub.checked,
+            auto_delete_notice_sec:parseInt(autoDel.value||'0',10)||0,
+            notify_mode:mode.value,
+            rules:rules.filter(r=>(r.word||'').trim())
+          });
           toast('Đã lưu Từ cấm');
         }},'Lưu'))
       ));
@@ -2181,25 +2356,101 @@ async function pgSecurityHub(v){
   draw();
 }
 
-/* ---------- 8. HOST & BACKUP ---------- */
+/* ---------- 8. HOST & BACKUP + RENEWAL (4 NGÀY) + MCP REMOTE DEPLOY ---------- */
 async function pgBackup(v){
-  const d = await api('/backup/status');
+  const [d, hst] = await Promise.all([api('/backup/status'), api('/host/status').catch(()=>({}))]);
   const st = d.storage || {};
   const cfg = d.config || {};
+  const rn = hst.renewal || {};
 
   const chkEn = el('input',{type:'checkbox'}); chkEn.checked = cfg.enabled !== false;
   const chkDm = el('input',{type:'checkbox'}); chkDm.checked = cfg.dm_owner !== false;
   const inHours = el('input',{type:'number',class:'mono',min:'1',max:'168',value:cfg.interval_hours||24});
   const chBk = chanSelect(cfg.channel_id||'0', {none:'— Chọn kênh Backup riêng —'});
-
   const fileIn = el('input',{type:'file',accept:'.zip,.db'});
+
+  // Renewal 4 days inputs
+  const rnEn = el('input',{type:'checkbox'}); rnEn.checked = rn.enabled !== false;
+  const rnDm = el('input',{type:'checkbox'}); rnDm.checked = rn.dm_owner !== false;
+  const rnDays = el('input',{type:'number',class:'mono',min:'1',max:'365',value:rn.cycle_days||4});
+  const rnUrl = el('input',{type:'text',class:'mono',value:rn.panel_url||'https://dashboard.katabump.com/'});
+  const rnCh = chanSelect(rn.channel_id||'0', {none:'— Chỉ DM Owner —'});
+
+  // Remote code deploy inputs
+  const codeZipIn = el('input',{type:'file',accept:'.zip'});
+  const chkRestart = el('input',{type:'checkbox'}); chkRestart.checked = true;
+  const selCog = el('select',{},
+    ...['cogs.ai_chatbot','cogs.word_guard','cogs.mk_extras','cogs.anti_raid_scam','cogs.host_renewal','cogs.anti_alt','cogs.server_fund','cogs.product_panel'].map(c=>el('option',{value:c},c))
+  );
 
   v.replaceChildren(
     el('div',{class:'grid g4',style:'margin-bottom:14px'},
       el('div',{class:'card'},el('div',{class:'stat'},st.platform||'Host',el('small',{},'Nền tảng'))),
       el('div',{class:'card'},el('div',{class:'stat'},(st.db_size_kb||0)+' KB',el('small',{},'bot_data.db'))),
-      el('div',{class:'card'},el('div',{class:'stat'},st.is_persistent?'OK':'TEMP',el('small',{},st.is_persistent?'Ổ đĩa vĩnh viễn':'Cảnh báo ổ tạm'))),
-      el('div',{class:'card'},el('div',{class:'stat'},cfg.last_backup_at ? cfg.last_backup_at.slice(5,16) : 'Chưa',el('small',{},'Lần backup cuối')))
+      el('div',{class:'card'},el('div',{class:'stat'},rn.human_left||'-',el('small',{},'Hạn gia hạn: '+(rn.next_due_at||'').slice(0,10)))),
+      el('div',{class:'card'},el('div',{class:'stat'},(hst.extensions||[]).length+' Cogs',el('small',{},'Engine: '+(hst.ai?.engine_version||'-'))))
+    ),
+    el('div',{class:'grid g2',style:'margin-bottom:14px'},
+      el('div',{class:'card'},
+        el('h2',{},'⏰ Nhắc Gia Hạn Host (Mỗi '+(rn.cycle_days||4)+' Ngày)',
+          el('span',{class:'pill '+(rn.is_overdue?'bad':(rn.is_urgent?'warn':'ok'))}, rn.is_overdue?'QUÁ HẠN':(rn.is_urgent?'SẮP HẾT HẠN':'AN TOÀN'))
+        ),
+        el('div',{class:'hint mono',style:'margin-bottom:10px'}, 'Lần cuối: '+(rn.last_renewed_at||'-')+' → Hết hạn: '+(rn.next_due_at||'-')),
+        el('div',{class:'row',style:'margin-bottom:12px'},
+          el('button',{class:'btn ok',type:'button',onclick:async()=>{
+            const r = await api('/host/renewal/mark-done','POST',{cycle_days:parseInt(rnDays.value||'4',10)||4});
+            toast('Đã xác nhận gia hạn! Hạn mới: '+(r.renewal?.next_due_at||'')); pgBackup(v);
+          }},'✅ Đã Gia Hạn (+4 ngày)'),
+          el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+            const r = await api('/host/renewal/test','POST',{});
+            toast(r.message||'Đã gửi nhắc thử');
+          }},'🔔 Gửi Nhắc Thử')
+        ),
+        el('div',{class:'row'}, el('label',{class:'chk'}, rnEn, 'Bật nhắc tự động'), el('label',{class:'chk'}, rnDm, 'Gửi DM Owner')),
+        el('div',{class:'grid g2',style:'margin-top:6px'},
+          el('div',{},el('label',{},'Chu kỳ (ngày)'), rnDays),
+          el('div',{},el('label',{},'Kênh Discord nhận nhắc'), rnCh)
+        ),
+        el('label',{},'Link Panel Gia Hạn (KataBump)'), rnUrl,
+        el('div',{style:'margin-top:10px'}, el('button',{class:'btn ghost',type:'button',onclick:async()=>{
+          await api('/host/renewal','PUT',{enabled:rnEn.checked, dm_owner:rnDm.checked, cycle_days:parseInt(rnDays.value||'4',10)||4, panel_url:rnUrl.value.trim(), channel_id:rnCh.value});
+          toast('Đã lưu lịch nhắc gia hạn Host'); pgBackup(v);
+        }},'Lưu cấu hình nhắc gia hạn'))
+      ),
+      el('div',{class:'card'},
+        el('h2',{},'🔌 Kết Nối Host MCP & Update Bot Từ Xa', el('span',{class:'pill ok'},'MCP /mcp')),
+        el('div',{class:'hint mono',style:'margin-bottom:10px'}, 'MCP URL: ' + (hst.mcp_url || (location.origin + '/mcp'))),
+        el('label',{},'Cập nhật Code trực tiếp (upload deploy_code_only.zip)'),
+        el('div',{class:'row',style:'margin-bottom:8px'},
+          codeZipIn,
+          el('button',{class:'btn fit',type:'button',onclick:async()=>{
+            const f = codeZipIn.files && codeZipIn.files[0];
+            if (!f) return toast('Chọn file deploy_code_only.zip', true);
+            const fd = new FormData();
+            fd.append('file', f);
+            fd.append('auto_reload', '1');
+            fd.append('auto_restart', chkRestart.checked ? '1' : '0');
+            const headers = {'X-Dash':'1'}; if (S.key) headers['X-Dash-Key'] = S.key;
+            const r = await fetch(authUrl('/host/upload-code'), {method:'POST', headers, body:fd, credentials:'same-origin'});
+            const j = await r.json().catch(()=>({}));
+            if (!r.ok || !j.ok) return toast(j.error||'Lỗi cập nhật code', true);
+            toast('Đã cập nhật '+(j.updated_files||[]).length+' file'+(j.restarting?' — Bot đang tự khởi động lại!':''));
+          }},'Upload & Update')
+        ),
+        el('label',{class:'chk'}, chkRestart, 'Tự khởi động lại bot sau khi giải nén (KataBump/main.py hồi sinh sau 5s)'),
+        el('div',{class:'row',style:'margin-top:10px'},
+          selCog,
+          el('button',{class:'btn ghost sm fit',type:'button',onclick:async()=>{
+            const r = await api('/host/reload-cog','POST',{cog:selCog.value});
+            toast('Đã hot-reload ' + r.reloaded);
+          }},'Reload Cog'),
+          el('button',{class:'btn bad sm fit',type:'button',onclick:async()=>{
+            if (!confirm('Khởi động lại tiến trình Bot trên Host ngay?')) return;
+            const r = await api('/host/restart','POST',{});
+            toast(r.message||'Đang khởi động lại...');
+          }},'Restart Bot')
+        )
+      )
     ),
     el('div',{class:'grid g2'},
       el('div',{class:'card'},

@@ -8,15 +8,21 @@ WEB DASHBOARD LOWKEY & SELECT MENU PERSISTENT
 - Bảo mật: Secret Key -> HttpOnly Cookie, Rate Limit, CSRF header X-Dash, constant-time hmac.
 =============================================================================
 """
+import io
 import os
 import re
+import sys
 import json
 import time
 import hmac
+import base64
+import shutil
+import zipfile
+import asyncio
 import hashlib
 import secrets
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 from aiohttp import web
@@ -1498,12 +1504,19 @@ async def h_ai_keys_get(request: web.Request):
     bot = _bot(request)
     cog = _ai_cog(bot)
     from cogs.ai_chatbot import load_ai_runtime_config, AI_ENGINE_VERSION
-    runtime = load_ai_runtime_config()
+    raw_rt = load_ai_runtime_config()
+    # Che bớt API key của provider dự phòng khi trả ra Web UI (chỉ hiện trạng thái đã cấu hình)
+    runtime = dict(raw_rt)
+    for sk in ("openrouter_api_key", "groq_api_key", "custom_ai_api_key"):
+        val = runtime.get(sk, "")
+        runtime[f"{sk}_set"] = bool(val)
+        runtime[sk] = mask_secret(val) if val else ""
     if not cog:
         return web.json_response({
             "ok": True, "loaded": False, "total_keys": 0, "active": 0, "cooldown": 0, "dead": 0,
             "total_requests": 0, "total_success": 0, "keys": [], "default_model": "gemini-3.5-flash-lite",
-            "engine_version": AI_ENGINE_VERSION, "region_blocked": False, "runtime": runtime,
+            "engine_version": AI_ENGINE_VERSION, "region_blocked": False,
+            "last_provider": "none", "last_error_summary": "", "runtime": runtime,
         })
     st = cog.key_pool.get_stats()
     keys_out = [
@@ -1529,6 +1542,8 @@ async def h_ai_keys_get(request: web.Request):
         "default_model": getattr(cog.ai_service, "default_model", "gemini-3.5-flash-lite"),
         "engine_version": AI_ENGINE_VERSION,
         "region_blocked": bool(getattr(cog.ai_service, "region_blocked", False)),
+        "last_provider": str(getattr(cog.ai_service, "last_provider", "gemini")),
+        "last_error_summary": str(getattr(cog.ai_service, "last_error_summary", ""))[:180],
         "keys": keys_out,
         "runtime": runtime,
     })
@@ -1585,13 +1600,22 @@ async def h_ai_config_post(request: web.Request):
         body = await request.json()
     except Exception:
         return _err("Dữ liệu không hợp lệ")
-    saved = save_ai_runtime_config(body)
+    # Không ghi đè key dự phòng bằng chuỗi đã mask (chứa ••••)
+    cleaned = dict(body)
+    for sk in ("openrouter_api_key", "groq_api_key", "custom_ai_api_key"):
+        if sk in cleaned and "••••" in str(cleaned.get(sk) or ""):
+            cleaned.pop(sk, None)
+    saved = save_ai_runtime_config(cleaned)
     models_cnt = 0
     if cog:
         cog.key_pool.reset_all_keys()
         models = await cog.ai_service.sync_gemini_models()
         models_cnt = len(models)
-    return web.json_response({"ok": True, "runtime": saved, "models_synced": models_cnt})
+    safe_rt = dict(saved)
+    for sk in ("openrouter_api_key", "groq_api_key", "custom_ai_api_key"):
+        if safe_rt.get(sk):
+            safe_rt[sk] = mask_secret(safe_rt[sk])
+    return web.json_response({"ok": True, "runtime": safe_rt, "models_synced": models_cnt})
 
 
 async def h_ai_test(request: web.Request):
@@ -2277,6 +2301,492 @@ async def h_word_guard_put(request: web.Request):
     return web.json_response({"ok": True, "config": saved, "automod_status": {"ok": am_ok, "message": am_msg}})
 
 
+# ---------- ANTI-RAID / MRBEAST SCAM / HONEYPOT API ----------
+async def h_antiraid_get(request: web.Request):
+    g = _guild(request)
+    from cogs.anti_raid_scam import get_antiraid_config
+    return web.json_response({"ok": True, "config": get_antiraid_config(g.id)})
+
+
+async def h_antiraid_put(request: web.Request):
+    g = _guild(request)
+    try:
+        body = await request.json()
+        from cogs.anti_raid_scam import save_antiraid_config
+        saved = save_antiraid_config(g.id, body)
+    except Exception as e:
+        return _err(f"Lỗi lưu Anti-Raid: {e}")
+    return web.json_response({"ok": True, "config": saved})
+
+
+async def h_antiraid_create_channels(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    cog = bot.get_cog("AntiRaidScam")
+    if not cog:
+        return _err("Module AntiRaidScam chưa nạp")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = str(body.get("action") or "ban").strip().lower()
+    trap_cid = str(body.get("trap_channel_id") or "0").strip()
+    log_cid = str(body.get("log_channel_id") or "0").strip()
+    trap_ch = g.get_channel(int(trap_cid)) if trap_cid.isdigit() and int(trap_cid) else None
+    log_ch = g.get_channel(int(log_cid)) if log_cid.isdigit() and int(log_cid) else None
+    try:
+        t_ch, l_ch, saved = await cog.setup_trap_and_log_channels(
+            guild=g,
+            trap_channel=trap_ch if isinstance(trap_ch, discord.TextChannel) else None,
+            log_channel=log_ch if isinstance(log_ch, discord.TextChannel) else None,
+            action=action,
+            create_log_if_missing=True,
+        )
+    except Exception as e:
+        return _err(f"Không thể tạo kênh: {e}")
+    return web.json_response({
+        "ok": True,
+        "trap_channel": {"id": str(t_ch.id), "name": t_ch.name},
+        "log_channel": {"id": str(l_ch.id), "name": l_ch.name} if l_ch else None,
+        "config": saved,
+    })
+
+
+async def h_antiraid_raidmode(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    cog = bot.get_cog("AntiRaidScam")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    enable = bool(body.get("enabled", False))
+    if not enable and cog:
+        restored = await cog.disable_raid_mode(g)
+        return web.json_response({"ok": True, "raid_mode_active": False, "restored_channels": restored})
+    from cogs.anti_raid_scam import save_antiraid_config
+    saved = save_antiraid_config(g.id, {"raid_mode_active": enable})
+    return web.json_response({"ok": True, "raid_mode_active": bool(saved.get("raid_mode_active")), "restored_channels": 0})
+
+
+# ---------- HOST RENEWAL (4 NGÀY) & REMOTE MCP DEPLOY API ----------
+_SAFE_CODE_ROOT_FILES = {
+    "bot.py",
+    "core_services.py",
+    "main.py",
+    "app.py",
+    "requirements.txt",
+    "cloudflare_gemini_proxy.js",
+    "DEPLOY_GUIDE.md",
+}
+
+
+def _is_safe_deploy_path(norm_path: str) -> bool:
+    """Chỉ cho phép cập nhật mã nguồn/HTML/template hợp lệ; tuyệt đối không động vào .env, DB hay secret."""
+    if not norm_path or ".." in norm_path.split("/") or norm_path.startswith("/") or norm_path.endswith("/"):
+        return False
+    if norm_path in _SAFE_CODE_ROOT_FILES:
+        return True
+    if norm_path == "web/dashboard.html":
+        return True
+    if norm_path.startswith("cogs/") and norm_path.count("/") == 1 and norm_path.endswith(".py"):
+        name = norm_path[5:-3]
+        return bool(re.match(r"^[a-zA-Z0-9_]+$", name))
+    if norm_path.startswith("config/") and norm_path.count("/") == 1:
+        fname = norm_path[7:]
+        return fname.endswith(".example.json") or fname == "host_renewal.json"
+    return False
+
+
+async def _apply_code_zip_bytes(
+    bot: commands.Bot,
+    raw_bytes: bytes,
+    auto_reload: bool = True,
+    auto_restart: bool = False,
+) -> Dict[str, Any]:
+    """Kiểm tra cú pháp Python trước khi giải nén nguyên tử các file mã nguồn hợp lệ."""
+    if not raw_bytes or len(raw_bytes) < 22:
+        raise ValueError("File ZIP rỗng hoặc không hợp lệ")
+    if len(raw_bytes) > 25 * 1024 * 1024:
+        raise ValueError("File ZIP quá lớn (tối đa 25MB)")
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+    except Exception as e:
+        raise ValueError(f"File ZIP hỏng: {e}")
+
+    staged: List[Tuple[str, bytes]] = []
+    skipped: List[str] = []
+    with zf:
+        for member in zf.namelist():
+            norm = member.replace("\\", "/").lstrip("/")
+            if not norm or norm.endswith("/"):
+                continue
+            if not _is_safe_deploy_path(norm):
+                skipped.append(norm)
+                continue
+            data = zf.read(member)
+            # Kiểm tra cú pháp Python TRƯỚC khi ghi bất kỳ file nào xuống đĩa
+            if norm.endswith(".py"):
+                try:
+                    compile(data.decode("utf-8"), norm, "exec")
+                except Exception as syn_err:
+                    raise ValueError(f"Lỗi cú pháp Python tại {norm}: {syn_err}")
+            staged.append((norm, data))
+
+    if not staged:
+        raise ValueError("Không có tệp mã nguồn hợp lệ nào trong file ZIP")
+
+    updated_files: List[str] = []
+    for norm, data in staged:
+        dest = os.path.join(BASE_DIR, *norm.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        tmp = dest + ".deploy.tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, dest)
+        updated_files.append(norm)
+
+    reloaded_cogs: List[str] = []
+    reload_errors: List[str] = []
+    needs_restart = any(f in ("bot.py", "core_services.py", "main.py", "app.py") for f in updated_files)
+
+    if auto_reload and not auto_restart:
+        for norm in updated_files:
+            if norm.startswith("cogs/") and norm.endswith(".py"):
+                ext_name = f"cogs.{norm[5:-3]}"
+                if ext_name == "cogs.web_dashboard":
+                    continue
+                try:
+                    if ext_name in bot.extensions:
+                        await bot.reload_extension(ext_name)
+                    else:
+                        await bot.load_extension(ext_name)
+                    reloaded_cogs.append(ext_name)
+                except Exception as e:
+                    reload_errors.append(f"{ext_name}: {e}")
+
+    if auto_restart:
+        async def _delayed_restart():
+            await asyncio.sleep(1.5)
+            try:
+                await bot.close()
+            except Exception:
+                pass
+            os._exit(0)
+        asyncio.create_task(_delayed_restart())
+
+    return {
+        "updated_files": updated_files,
+        "skipped_files": skipped[:20],
+        "reloaded_cogs": reloaded_cogs,
+        "reload_errors": reload_errors,
+        "needs_restart": needs_restart,
+        "restarting": bool(auto_restart),
+    }
+
+
+async def _collect_host_status(bot: commands.Bot) -> Dict[str, Any]:
+    from cogs.ai_chatbot import AI_ENGINE_VERSION
+    from cogs.host_renewal import get_renewal_status
+
+    ai_cog = _ai_cog(bot)
+    ai_info = {
+        "engine_version": AI_ENGINE_VERSION,
+        "default_model": getattr(getattr(ai_cog, "ai_service", None), "default_model", "N/A") if ai_cog else "N/A",
+        "last_provider": getattr(getattr(ai_cog, "ai_service", None), "last_provider", "N/A") if ai_cog else "N/A",
+        "region_blocked": bool(getattr(getattr(ai_cog, "ai_service", None), "region_blocked", False)) if ai_cog else False,
+        "last_error": str(getattr(getattr(ai_cog, "ai_service", None), "last_error_summary", ""))[:180] if ai_cog else "",
+    }
+    lat_ms = 0
+    try:
+        if bot.latency is not None and not math.isinf(bot.latency) and not math.isnan(bot.latency):
+            lat_ms = max(0, round(bot.latency * 1000))
+    except Exception:
+        lat_ms = 0
+
+    return {
+        "bot_name": str(bot.user or "Bot"),
+        "bot_id": str(getattr(bot.user, "id", 0) or 0),
+        "guilds": len(bot.guilds),
+        "latency_ms": lat_ms,
+        "uptime_sec": int(time.time() - STARTED_AT),
+        "python": sys.version.split()[0],
+        "extensions": sorted(list(bot.extensions.keys())),
+        "storage": get_host_storage_info(_db_path(bot)),
+        "ai": ai_info,
+        "renewal": get_renewal_status(),
+    }
+
+
+async def h_host_status(request: web.Request):
+    bot = _bot(request)
+    base = await get_base_url(bot)
+    status = await _collect_host_status(bot)
+    return web.json_response({"ok": True, "mcp_url": f"{base}/mcp", **status})
+
+
+async def h_host_renewal_get(request: web.Request):
+    from cogs.host_renewal import get_renewal_status
+    return web.json_response({"ok": True, "renewal": get_renewal_status()})
+
+
+async def h_host_renewal_put(request: web.Request):
+    from cogs.host_renewal import save_renewal_config, get_renewal_status
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    save_renewal_config(body)
+    return web.json_response({"ok": True, "renewal": get_renewal_status()})
+
+
+async def h_host_renewal_mark_done(request: web.Request):
+    from cogs.host_renewal import mark_host_renewed
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    days = body.get("cycle_days")
+    due = str(body.get("due_date") or "").strip()
+    st = mark_host_renewed(cycle_days=int(days) if days else None, explicit_due_date=due)
+    return web.json_response({"ok": True, "renewal": st})
+
+
+async def h_host_renewal_test(request: web.Request):
+    bot = _bot(request)
+    cog = bot.get_cog("HostRenewal")
+    if not cog:
+        return _err("Module HostRenewal chưa nạp")
+    ok, info = await cog.send_renewal_reminder("🔔 TEST LỜI NHẮC GIA HẠN HOST (TỪ WEB DASHBOARD)", force=True)
+    if not ok:
+        return _err(info)
+    return web.json_response({"ok": True, "message": info})
+
+
+async def h_host_upload_code(request: web.Request):
+    bot = _bot(request)
+    ctype = (request.headers.get("Content-Type") or "").lower()
+    raw_bytes = b""
+    auto_reload = True
+    auto_restart = False
+
+    if "multipart/form-data" in ctype:
+        reader = await request.multipart()
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            if field.name == "file":
+                raw_bytes = await field.read(decode=False)
+            elif field.name == "auto_restart":
+                auto_restart = (await field.text()).strip().lower() in ("1", "true", "yes")
+            elif field.name == "auto_reload":
+                auto_reload = (await field.text()).strip().lower() not in ("0", "false", "no")
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Dữ liệu không hợp lệ")
+        b64 = str(body.get("zip_base64") or "").strip()
+        if not b64:
+            return _err("Thiếu zip_base64")
+        try:
+            raw_bytes = base64.b64decode(b64)
+        except Exception:
+            return _err("zip_base64 không hợp lệ")
+        auto_reload = bool(body.get("auto_reload", True))
+        auto_restart = bool(body.get("auto_restart", False))
+
+    try:
+        res = await _apply_code_zip_bytes(bot, raw_bytes, auto_reload=auto_reload, auto_restart=auto_restart)
+    except ValueError as ve:
+        return _err(str(ve))
+    except Exception as e:
+        return _err(f"Lỗi cập nhật code: {e}", 500)
+    return web.json_response({"ok": True, **res})
+
+
+async def h_host_reload_cog(request: web.Request):
+    bot = _bot(request)
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+    cog_name = str(body.get("cog") or "").strip()
+    if not cog_name.startswith("cogs."):
+        cog_name = f"cogs.{cog_name}"
+    if not re.match(r"^cogs\.[a-zA-Z0-9_]+$", cog_name):
+        return _err("Tên Cog không hợp lệ")
+    try:
+        if cog_name in bot.extensions:
+            await bot.reload_extension(cog_name)
+        else:
+            await bot.load_extension(cog_name)
+    except Exception as e:
+        return _err(f"Không thể nạp lại {cog_name}: {e}", 500)
+    return web.json_response({"ok": True, "reloaded": cog_name})
+
+
+async def h_host_restart(request: web.Request):
+    bot = _bot(request)
+    async def _do_restart():
+        await asyncio.sleep(1.2)
+        try:
+            await bot.close()
+        except Exception:
+            pass
+        os._exit(0)
+    asyncio.create_task(_do_restart())
+    return web.json_response({"ok": True, "message": "Bot đang khởi động lại (main.py / KataBump sẽ tự hồi sinh sau ~5 giây)..."})
+
+
+# ---------- DIRECT REMOTE MCP JSON-RPC 2.0 ENDPOINT (/mcp) ----------
+_MCP_TOOLS_SPEC = [
+    {
+        "name": "host_status",
+        "description": "Xem trạng thái bot đang chạy trên Host (phiên bản, cogs, AI health, hạn gia hạn 4 ngày).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "host_reload_cog",
+        "description": "Hot-reload 1 Cog cụ thể trên host mà không cần khởi động lại bot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"cog": {"type": "string", "description": "VD: cogs.ai_chatbot, cogs.word_guard, cogs.anti_raid_scam"}},
+            "required": ["cog"],
+        },
+    },
+    {
+        "name": "host_deploy_zip",
+        "description": "Cập nhật mã nguồn lên host từ zip_base64 (tự kiểm tra cú pháp Python trước khi ghi).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "zip_base64": {"type": "string"},
+                "auto_reload": {"type": "boolean", "default": True},
+                "auto_restart": {"type": "boolean", "default": False},
+            },
+            "required": ["zip_base64"],
+        },
+    },
+    {
+        "name": "host_restart",
+        "description": "Khởi động lại tiến trình bot trên host (KataBump/main.py tự bật lại sau 5s).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "host_renewal_status",
+        "description": "Kiểm tra đếm ngược hạn gia hạn Host 4 ngày (KataBump).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "host_mark_renewed",
+        "description": "Đánh dấu đã gia hạn Host KataBump (+4 ngày từ hiện tại).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cycle_days": {"type": "integer", "default": 4},
+                "due_date": {"type": "string", "description": "Tùy chọn YYYY-MM-DD"},
+            },
+        },
+    },
+]
+
+
+async def h_mcp_rpc(request: web.Request):
+    """Streamable HTTP MCP JSON-RPC 2.0 endpoint (xác thực qua Bearer DASHBOARD_SECRET / X-Dash-Key)."""
+    if not _is_authed(request):
+        return web.json_response({"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": "Unauthorized"}}, status=401)
+    bot = request.app["bot"]
+    try:
+        rpc = await request.json()
+    except Exception:
+        return web.json_response({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, status=400)
+
+    req_id = rpc.get("id")
+    method = str(rpc.get("method") or "")
+    params = rpc.get("params") or {}
+
+    if method == "initialize":
+        return web.json_response({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "hwight-bot-host-mcp", "version": "1.4.0"},
+            },
+        })
+    if method == "notifications/initialized":
+        return web.Response(status=204)
+    if method == "tools/list":
+        return web.json_response({"jsonrpc": "2.0", "id": req_id, "result": {"tools": _MCP_TOOLS_SPEC}})
+    if method == "tools/call":
+        tname = str(params.get("name") or "")
+        targs = params.get("arguments") or {}
+        try:
+            if tname == "host_status":
+                out = await _collect_host_status(bot)
+            elif tname == "host_reload_cog":
+                cn = str(targs.get("cog") or "").strip()
+                if not cn.startswith("cogs."):
+                    cn = f"cogs.{cn}"
+                if not re.match(r"^cogs\.[a-zA-Z0-9_]+$", cn):
+                    raise ValueError("Tên cog không hợp lệ")
+                if cn in bot.extensions:
+                    await bot.reload_extension(cn)
+                else:
+                    await bot.load_extension(cn)
+                out = {"ok": True, "reloaded": cn}
+            elif tname == "host_deploy_zip":
+                raw = base64.b64decode(str(targs.get("zip_base64") or ""))
+                out = await _apply_code_zip_bytes(
+                    bot,
+                    raw,
+                    auto_reload=bool(targs.get("auto_reload", True)),
+                    auto_restart=bool(targs.get("auto_restart", False)),
+                )
+            elif tname == "host_restart":
+                async def _mcp_restart():
+                    await asyncio.sleep(1.2)
+                    try:
+                        await bot.close()
+                    except Exception:
+                        pass
+                    os._exit(0)
+                asyncio.create_task(_mcp_restart())
+                out = {"ok": True, "restarting": True}
+            elif tname == "host_renewal_status":
+                from cogs.host_renewal import get_renewal_status
+                out = get_renewal_status()
+            elif tname == "host_mark_renewed":
+                from cogs.host_renewal import mark_host_renewed
+                out = mark_host_renewed(
+                    cycle_days=int(targs.get("cycle_days") or 4),
+                    explicit_due_date=str(targs.get("due_date") or "").strip(),
+                )
+            else:
+                return web.json_response({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32601, "message": f"Unknown tool: {tname}"},
+                })
+            return web.json_response({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=2)}]},
+            })
+        except Exception as e:
+            return web.json_response({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"isError": True, "content": [{"type": "text", "text": f"Error: {e}"}]},
+            })
+
+    return web.json_response({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+
+
 async def h_giveaway_config_get(request: web.Request):
     load_fn = _helpers(_bot(request)).get("load_giveaway_config")
     return web.json_response({"ok": True, "config": load_fn() if load_fn else {}})
@@ -2337,7 +2847,8 @@ async def h_giveaway_start(request: web.Request):
 
 
 def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
-    """Gắn Dashboard quản trị vào web server chung cổng với SePay Webhook."""
+    """Gắn Dashboard quản trị & Remote MCP endpoint vào web server chung cổng với SePay Webhook."""
+    app["bot"] = bot
     sub = web.Application(middlewares=[dash_middleware], client_max_size=30 * 1024 * 1024)
     sub["bot"] = bot
     r = sub.router
@@ -2380,12 +2891,26 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_post("/api/ai/test", h_ai_test)
     r.add_post("/api/dm-link", h_dm_link_now)
 
-    # Host & Backup
+    # Host & Backup + Renewal (4 ngày) + Remote MCP Deploy
     r.add_get("/api/backup/status", h_backup_status)
     r.add_put("/api/backup/config", h_backup_config_put)
     r.add_post("/api/backup/discord", h_backup_discord_now)
     r.add_get("/api/backup/export", h_backup_export)
     r.add_post("/api/backup/restore", h_backup_restore)
+    r.add_get("/api/host/status", h_host_status)
+    r.add_get("/api/host/renewal", h_host_renewal_get)
+    r.add_put("/api/host/renewal", h_host_renewal_put)
+    r.add_post("/api/host/renewal/mark-done", h_host_renewal_mark_done)
+    r.add_post("/api/host/renewal/test", h_host_renewal_test)
+    r.add_post("/api/host/upload-code", h_host_upload_code)
+    r.add_post("/api/host/reload-cog", h_host_reload_cog)
+    r.add_post("/api/host/restart", h_host_restart)
+
+    # Anti-Raid / MrBeast Scam / Honeypot Trap
+    r.add_get("/api/guild/{gid}/antiraid", h_antiraid_get)
+    r.add_put("/api/guild/{gid}/antiraid", h_antiraid_put)
+    r.add_post("/api/guild/{gid}/antiraid/create-channels", h_antiraid_create_channels)
+    r.add_post("/api/guild/{gid}/antiraid/raidmode", h_antiraid_raidmode)
 
     # Guild, Channels, Menus, Panels, Bills, Legit, Security
     r.add_get("/api/guild/{gid}", h_guild)
@@ -2438,6 +2963,7 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
         return web.HTTPFound(f"/dash/?key={key}" if key else "/dash/")
     app.router.add_get("/dash", _redirect)
     app.router.add_get("/verify", h_verify_gate)
+    app.router.add_post("/mcp", h_mcp_rpc)
 
 
 # =============================================================================

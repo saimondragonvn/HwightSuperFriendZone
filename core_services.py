@@ -56,12 +56,15 @@ SAFE_BACKUP_CONFIGS = {
     "donate_ui_config.json",
     "sepay_config.json",
     "backup_config.json",
+    "host_renewal.json",
 }
 
 SAFE_BACKUP_DATA = {
     "store_products.json",
     "menus.json",
     "banned_words.json",
+    "anti_raid_config.json",
+    "mk_extras.json",
     "channel_models.json",
     "auto_words.json",
     "welcome_config.json",

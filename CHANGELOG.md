@@ -2,6 +2,27 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.4.0] — 2026-12-14 20:14:34
+- **Release**: `v1.4.0 — Fix-gemini-http-403-voi-ai-fallback (2026-12-14)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.3.2`)
+- **Summary**: Fix Gemini HTTP 403 voi AI fallback da tang, them kenh bay chong spam/raid MrBeast, sua auto-reply cum tu, sua chan tu cong khai bo qua Owner, nhac gia han host 4 ngay va ket noi Host MCP Bridge
+- **Diff Stat**: `10 files changed, 1553 insertions(+), 402 deletions(-)`
+- **Key Files**:
+- + `cogs/anti_raid_scam.py` (added)
+- + `cogs/host_renewal.py` (added)
+- + `config/host_renewal.json` (added)
+- + `mcp_host_bridge.py` (added)
+- ~ `DEPLOY_GUIDE.md` (modified)
+- ~ `bot.py` (modified)
+- ~ `cloudflare_gemini_proxy.js` (modified)
+- ~ `cogs/ai_chatbot.py` (modified)
+- ~ `cogs/mk_extras.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `cogs/word_guard.py` (modified)
+- ~ `core_services.py` (modified)
+- ~ `make_zip.ps1` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.3.2] — 2026-12-06 15:24:13
 - **Release**: `v1.3.2 — Them-nhan-phien-ban-ai-engine-version (2026-12-06)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.3.1`)
