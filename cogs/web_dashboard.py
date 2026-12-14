@@ -2500,7 +2500,7 @@ async def _collect_host_status(bot: commands.Bot) -> Dict[str, Any]:
         lat_ms = 0
 
     return {
-        "bot_version": "v1.6.0",
+        "bot_version": "v1.7.0",
         "bot_name": str(bot.user or "Bot"),
         "bot_id": str(getattr(bot.user, "id", 0) or 0),
         "guilds": len(bot.guilds),

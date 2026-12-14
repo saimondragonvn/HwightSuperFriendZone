@@ -588,51 +588,15 @@ class MKExtras(commands.Cog):
             return await ctx.reply(f"✅ Đã xóa ghi chú `{name}`.")
         await ctx.reply(f"❌ Không có ghi chú `{name}`.")
 
-    # ---------------- Avatar / Info ----------------
+    # ---------------- Avatar (Info chuyển sang cogs/info_lookup.py) ----------------
     @commands.command(name="avt", aliases=["avatar"])
     async def cmd_avt(self, ctx: commands.Context, member: Optional[discord.Member] = None):
         """.avt [@user]"""
         target = member or ctx.author
+        fmt = "gif" if target.display_avatar.is_animated() else "png"
         embed = discord.Embed(title=f"🖼️ Avatar của {target.display_name}", color=COLOR_MAIN)
-        embed.set_image(url=target.display_avatar.replace(size=1024).url)
-        embed.description = f"[Tải ảnh gốc]({target.display_avatar.replace(size=4096).url})"
-        await ctx.reply(embed=embed, mention_author=False)
-
-    @commands.command(name="info")
-    async def cmd_info(self, ctx: commands.Context, *, target: str = ""):
-        """.info [server | @user]"""
-        guild = ctx.guild
-        if not guild:
-            return
-        if target.strip().lower() in ("server", "sv", "guild", "máy chủ"):
-            owner = guild.get_member(guild.owner_id) if guild.owner_id else None
-            embed = discord.Embed(title=f"🏠 {guild.name}", color=COLOR_MAIN)
-            if guild.icon:
-                embed.set_thumbnail(url=guild.icon.url)
-            embed.add_field(name="ID", value=f"`{guild.id}`", inline=True)
-            embed.add_field(name="Chủ server", value=owner.mention if owner else f"<@{guild.owner_id}>", inline=True)
-            embed.add_field(name="Thành viên", value=f"`{guild.member_count}`", inline=True)
-            embed.add_field(name="Kênh", value=f"`{len(guild.text_channels)}` text • `{len(guild.voice_channels)}` voice", inline=True)
-            embed.add_field(name="Role", value=f"`{len(guild.roles)}`", inline=True)
-            embed.add_field(name="Boost", value=f"Level `{guild.premium_tier}` • `{guild.premium_subscription_count}` boost", inline=True)
-            embed.add_field(name="Ngày tạo", value=fmt_ts(guild.created_at), inline=False)
-            return await ctx.reply(embed=embed, mention_author=False)
-
-        member: Optional[discord.Member] = ctx.author
-        if target.strip():
-            try:
-                member = await commands.MemberConverter().convert(ctx, target.strip())
-            except commands.BadArgument:
-                return await ctx.reply("❌ Không tìm thấy thành viên đó. Dùng `.info server` hoặc `.info @user`.")
-        roles = [r.mention for r in reversed(member.roles) if not r.is_default()][:15]
-        embed = discord.Embed(title=f"👤 {member.display_name}", color=member.color if member.color.value else COLOR_MAIN)
-        embed.set_thumbnail(url=member.display_avatar.url)
-        embed.add_field(name="Tên tài khoản", value=f"`{member}`", inline=True)
-        embed.add_field(name="ID", value=f"`{member.id}`", inline=True)
-        embed.add_field(name="Bot?", value="Có" if member.bot else "Không", inline=True)
-        embed.add_field(name="Tạo tài khoản", value=fmt_ts(member.created_at), inline=False)
-        embed.add_field(name="Vào server", value=fmt_ts(member.joined_at), inline=False)
-        embed.add_field(name=f"Role ({len(member.roles) - 1})", value=" ".join(roles) or "Không có", inline=False)
+        embed.set_image(url=target.display_avatar.replace(format=fmt, size=1024).url)
+        embed.description = f"[Tải ảnh gốc ({fmt.upper()} 4096px)]({target.display_avatar.replace(format=fmt, size=4096).url})"
         await ctx.reply(embed=embed, mention_author=False)
 
     # ---------------- Ticket: thêm người vào kênh ----------------

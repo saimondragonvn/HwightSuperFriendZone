@@ -44,6 +44,7 @@ CODE_DEPLOY_FILES = [
     "cogs/autoboost.py",
     "cogs/custom_rpc.py",
     "cogs/host_renewal.py",
+    "cogs/info_lookup.py",
     "cogs/mk_extras.py",
     "cogs/product_panel.py",
     "cogs/security_ticket_secret.py",

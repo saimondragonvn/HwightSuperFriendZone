@@ -2728,7 +2728,7 @@ async function pgBackup(v){
   const codeZipIn = el('input',{type:'file',accept:'.zip'});
   const chkRestart = el('input',{type:'checkbox'}); chkRestart.checked = true;
   const selCog = el('select',{},
-    ...['cogs.word_guard','cogs.mk_extras','cogs.anti_raid_scam','cogs.host_renewal','cogs.anti_alt','cogs.server_fund','cogs.product_panel'].map(c=>el('option',{value:c},c))
+    ...['cogs.info_lookup','cogs.word_guard','cogs.mk_extras','cogs.anti_raid_scam','cogs.host_renewal','cogs.anti_alt','cogs.server_fund','cogs.product_panel'].map(c=>el('option',{value:c},c))
   );
 
   v.replaceChildren(
@@ -2736,7 +2736,7 @@ async function pgBackup(v){
       el('div',{class:'card'},el('div',{class:'stat'},st.platform||'Host',el('small',{},'Nền tảng'))),
       el('div',{class:'card'},el('div',{class:'stat'},(st.db_size_kb||0)+' KB',el('small',{},'bot_data.db'))),
       el('div',{class:'card'},el('div',{class:'stat'},rn.human_left||'-',el('small',{},'Hạn gia hạn: '+(rn.next_due_at||'').slice(0,10)))),
-      el('div',{class:'card'},el('div',{class:'stat'},(hst.extensions||[]).length+' Cogs',el('small',{},'Phiên bản: '+(hst.bot_version||'v1.6.0'))))
+      el('div',{class:'card'},el('div',{class:'stat'},(hst.extensions||[]).length+' Cogs',el('small',{},'Phiên bản: '+(hst.bot_version||'v1.7.0'))))
     ),
     el('div',{class:'grid g2',style:'margin-bottom:14px'},
       el('div',{class:'card'},

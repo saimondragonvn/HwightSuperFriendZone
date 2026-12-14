@@ -2,6 +2,20 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.7.0] — 2026-12-14 21:21:08
+- **Release**: `v1.7.0 — Them-module-tra-cuu-info-va-info (2026-12-14)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.6.0`)
+- **Summary**: Them module tra cuu .info va /info toan dien cho Server, User (trong & ngoai server), Role, Kenh, Invite, Emoji va Bot
+- **Diff Stat**: `6 files changed, 28 insertions(+), 45 deletions(-)`
+- **Key Files**:
+- + `cogs/info_lookup.py` (added)
+- ~ `bot.py` (modified)
+- ~ `cogs/mk_extras.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `make_zip.ps1` (modified)
+- ~ `mcp_host_bridge.py` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.6.0] — 2026-12-14 21:13:04
 - **Release**: `v1.6.0 — Bo-tinh-nang-ai-sua-loi-icon (2026-12-14)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.5.0`)

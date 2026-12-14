@@ -941,6 +941,7 @@ ALLOWED_COGS = [
     "anti_raid_scam",
     "autoboost",
     "host_renewal",
+    "info_lookup",
     "mk_extras",
     "product_panel",
     "security_ticket_secret",
@@ -1289,7 +1290,14 @@ DEFAULT_COMMAND_LEVELS = {
     "setnote": 3, "xnote": 3, "delnote": 3,
     "setwlc": 3, "testwlc": 3,
     "addtic": 2, "dl": 2, "giaohang": 2,
-    "avt": 0, "avatar": 0, "info": 0, "note": 0, "notes": 0,
+    "avt": 0, "avatar": 0, "note": 0, "notes": 0,
+    "info": 0, "tt": 0, "thongtin": 0, "checkinfo": 0,
+    "svinfo": 0, "sv": 0, "server": 0,
+    "userinfo": 0, "ui": 0, "whois": 0, "uinfo": 0,
+    "roleinfo": 0, "ri": 0, "rinfo": 0,
+    "channelinfo": 0, "ci": 0, "cinfo": 0,
+    "inviteinfo": 0, "invinfo": 0, "checksv": 0,
+    "botinfo": 0, "bi": 0, "binfo": 0,
     "legitcheck": 2, "ticketlogcheck": 2, "setchannels": 3, "kenhcauhinh": 3,
 
     # Level 4: Server Owner (Độc quyền Chủ Server)
@@ -11871,8 +11879,15 @@ async def cmd_levelroles(ctx: commands.Context):
 
 @bot.command(name="serverinfo", aliases=["thongtinserver"])
 async def cmd_serverinfo(ctx: commands.Context):
-    """Xem tổng quan thông tin và trạng thái Server."""
+    """Xem tổng quan thông tin và trạng thái Server (đồng bộ giao diện đầy đủ từ cogs.info_lookup)."""
     g = ctx.guild
+    if not g:
+        return
+    try:
+        from cogs.info_lookup import build_server_info_embed, ServerInfoView
+        return await ctx.reply(embed=build_server_info_embed(g), view=ServerInfoView(g), mention_author=False)
+    except Exception:
+        pass
     embed = discord.Embed(
         title=f"🏰 THÔNG TIN MÁY CHỦ: {g.name.upper()}",
         description=(
