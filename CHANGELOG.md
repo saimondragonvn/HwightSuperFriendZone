@@ -2,6 +2,14 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.7.1] — 2026-12-14 21:28:45
+- **Release**: `v1.7.1 — Rut-gon-giao-dien-info-info-sang (2026-12-14)`
+- **Level / Type**: `PATCH` / `refactor` (from `v1.7.0`)
+- **Summary**: Rut gon giao dien .info / /info sang phong cach lowkey basic toi gian nhung day du thong tin
+- **Diff Stat**: `1 file changed, 309 insertions(+), 489 deletions(-)`
+- **Key Files**:
+- ~ `cogs/info_lookup.py` (modified)
+
 ## [v1.7.0] — 2026-12-14 21:21:08
 - **Release**: `v1.7.0 — Them-module-tra-cuu-info-va-info (2026-12-14)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.6.0`)
