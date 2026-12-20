@@ -1778,13 +1778,14 @@ async function pgMenusHub(v){
   const nav = el('div',{class:'tabs'});
   const body = el('div');
   const tabs = [
-    ['select','Select Menu'], ['ticket','Ticket Panel'], ['ticket_in','Trong Ticket'],
+    ['icons','Kho Icon Toàn Bot'], ['select','Select Menu'], ['ticket','Ticket Panel'], ['ticket_in','Trong Ticket'],
     ['qr','VietQR UI'], ['banggia','Bảng giá'], ['panel','Gian hàng']
   ];
   async function draw(){
     nav.replaceChildren(...tabs.map(([k,lbl])=>el('button',{class:sub===k?'active':'',onclick:()=>{sub=k;draw();}},lbl)));
     body.replaceChildren(el('div',{class:'hint'},'Đang tải...'));
-    if (sub==='select') await renderSelectMenus(body);
+    if (sub==='icons') await renderGlobalIcons(body);
+    else if (sub==='select') await renderSelectMenus(body);
     else if (sub==='ticket') await renderTicketPanel(body);
     else if (sub==='ticket_in') await renderTicketInside(body);
     else if (sub==='qr') await renderQrUi(body);
@@ -1793,6 +1794,78 @@ async function pgMenusHub(v){
   }
   v.replaceChildren(nav, body);
   draw();
+}
+
+async function renderGlobalIcons(v){
+  const res = await api('/guild/' + S.gid + '/ui-icons');
+  const items = Array.isArray(res.icons) ? res.icons : [];
+  const fields = {};
+  const search = el('input',{type:'text',placeholder:'Tìm nhanh icon (VD: clock, winners, voucher, shield, bell, giveaway...)',style:'max-width:380px'});
+  const listWrap = el('div');
+
+  items.forEach(it => {
+    const f = makeEmojiField(it.custom || '', 'Tự động: ' + (it.default_unicode || ''), () => {
+      const cur = f.get().trim();
+      it._pv.replaceChildren(cur ? (cur.toLowerCase()==='off' ? el('span',{class:'hint'},'(tắt)') : emojiEl(cur)) : emojiEl(it.effective || it.default_unicode || ''));
+    });
+    it._field = f;
+    it._pv = el('span',{style:'min-width:26px;display:inline-flex;align-items:center;justify-content:center'}, emojiEl(it.effective || it.default_unicode || ''));
+    fields[it.key] = f;
+  });
+
+  function drawGroups(){
+    const q = search.value.trim().toLowerCase();
+    const byGroup = new Map();
+    items.forEach(it => {
+      if (q && !(it.key + ' ' + it.label + ' ' + it.group).toLowerCase().includes(q)) return;
+      if (!byGroup.has(it.group)) byGroup.set(it.group, []);
+      byGroup.get(it.group).push(it);
+    });
+    const cards = [];
+    byGroup.forEach((arr, gname) => {
+      cards.push(el('div',{class:'card'},
+        el('h2',{}, gname + ' (' + arr.length + ')'),
+        el('div',{class:'grid g2'}, ...arr.map(it =>
+          el('div',{class:'opt',style:'margin-bottom:0'},
+            el('div',{class:'row',style:'margin-bottom:6px;align-items:center'},
+              it._pv,
+              el('div',{}, el('b',{}, it.label), el('div',{class:'hint mono'}, it.key + ' · mặc định: ' + (it.default_unicode || '—'))),
+              el('button',{class:'btn ghost sm fit',type:'button',title:'Khôi phục tự động',onclick:()=>{ it._field.set(''); it._pv.replaceChildren(emojiEl(it.effective || it.default_unicode || '')); }},'Auto')
+            ),
+            it._field.row
+          )
+        ))
+      ));
+    });
+    if (!cards.length) cards.push(el('div',{class:'card'}, el('div',{class:'hint'},'Không tìm thấy icon phù hợp.')));
+    listWrap.replaceChildren(...cards);
+  }
+  search.addEventListener('input', drawGroups);
+  drawGroups();
+
+  v.replaceChildren(
+    el('div',{class:'card'},
+      el('h2',{},'Kho Icon Toàn Bot (Tùy chỉnh 100% — Áp dụng ngay không cần restart)'),
+      el('div',{class:'hint',style:'margin-bottom:10px'},'Chỉnh mọi icon dùng trên Voucher, Giao hàng /dl, Thanh toán .paybill, Hồ sơ mk me, Bảng xếp hạng, Bảo hành /baohanh, Nhắc gia hạn /giahan-goi, Giveaway, Ticket và Trợ giúp. Bấm nút bên trái ô nhập để chọn trực tiếp từ Kho Emoji Full Server (gồm cả Emoji động & App Emoji). Nhập "off" để ẩn, hoặc để trống để tự động nhận diện.'),
+      el('div',{class:'row'},
+        search,
+        el('button',{class:'btn fit',type:'button',onclick:async()=>{
+          const payload = {};
+          Object.entries(fields).forEach(([k, f]) => { payload[k] = f.get().trim(); });
+          await api('/guild/' + S.gid + '/ui-icons', 'PUT', { icons: payload, merge: false });
+          toast('Đã lưu Kho Icon Toàn Bot — áp dụng ngay lập tức!');
+          await renderGlobalIcons(v);
+        }},'Lưu toàn bộ Icon'),
+        el('button',{class:'btn ghost fit',type:'button',onclick:async()=>{
+          if (!confirm('Khôi phục toàn bộ 26 Icon hệ thống của server này về tự động?')) return;
+          await api('/guild/' + S.gid + '/ui-icons/reset', 'POST', {});
+          toast('Đã khôi phục toàn bộ Icon về tự động');
+          await renderGlobalIcons(v);
+        }},'Khôi phục tất cả')
+      )
+    ),
+    listWrap
+  );
 }
 
 function newMenu(name){
@@ -2010,53 +2083,129 @@ async function renderTicketInside(v){
   const res = await api('/menus-ui-config');
   const cfg = res.config || {};
   const ti = cfg.ticket_inside || {};
+  const btns = ti.buttons || {};
   const war = cfg.warranty || {};
   const fPing=el('input',{type:'text',value:ti.welcome_ping||'{user}'});
-  const fWait=el('input',{type:'text',value:ti.status_waiting_text||'Chờ nhận'});
-  const fClaim=el('input',{type:'text',value:ti.claim_reply||'{staff} đã nhận.'});
+  const fWaitEm=makeEmojiField(ti.status_waiting_emoji||'⏳','Icon chờ nhận');
+  const fWait=el('input',{type:'text',value:ti.status_waiting_text||'Đang chờ nhân viên tiếp nhận'});
+  const fClaimEm=makeEmojiField(ti.status_claimed_emoji||'✅','Icon đã nhận');
+  const fClaimTxt=el('input',{type:'text',value:ti.status_claimed_text||'Đã tiếp nhận bởi {staff}'});
+  const fClaim=el('input',{type:'text',value:ti.claim_reply||'✅ Nhân viên {staff} đã tiếp nhận Ticket này!'});
   const fHint=el('input',{type:'text',value:ti.welcome_hint||''});
-  const fWT=el('input',{type:'text',value:war.title||'Bảo hành'});
+  const fWarEm=makeEmojiField(war.emoji||'🛡️','Icon tiêu đề bảo hành');
+  const fWT=el('input',{type:'text',value:war.title||'Chính Sách Bảo Hành & Bảo Mật'});
   const fWD=el('textarea',{}); fWD.value=war.description||'';
 
-  v.replaceChildren(el('div',{class:'grid g2'},
-    el('div',{class:'card'},
-      el('h2',{},'Phòng Ticket'),
-      el('label',{},'Ping khi mở'), fPing,
-      el('label',{},'Trạng thái chờ'), fWait,
-      el('label',{},'Tin khi Claim'), fClaim,
-      el('label',{},'Ghi chú thêm (trống = gọn)'), fHint
+  const coreKeys = [
+    ['claim','Nút Nhận Ticket (Row 0)','Nhận Ticket','✅'],
+    ['qr','Nút Thanh Toán / QR (Row 0)','Thanh Toán / QR','💳'],
+    ['close','Nút Đóng Ticket (Row 0)','Đóng Ticket','🔒']
+  ];
+  const toolKeys = [
+    ['create_bill','Tiện ích: Lên Đơn Bill (Row 1)','Lên Đơn Bill','📦'],
+    ['done','Tiện ích: Done Đơn (Row 1)','Done Đơn','✅'],
+    ['rename','Tiện ích: Đổi Tên Kênh (Row 1)','Đổi Tên Kênh','✏️'],
+    ['send_acc','Tiện ích: Gửi Acc (Row 1)','Gửi Thông Tin Acc','📥'],
+    ['security','Tiện ích: Bảo Hành (Row 1)','Chính Sách & Bảo Hành','🛡️'],
+    ['close_req','Tiện ích: Yêu Cầu Đóng (Row 1)','Gửi Yêu Cầu Đóng','📩']
+  ];
+  const mkBtnRow = ([k, title, defL, defE]) => {
+    const cur = btns[k] || {label: defL, emoji: defE};
+    const em = makeEmojiField(cur.emoji ?? defE, 'Icon ' + k);
+    const lb = el('input',{type:'text',value:cur.label || defL,placeholder:defL});
+    return {k, em, lb, node: el('div',{class:'opt',style:'margin-bottom:6px'}, el('label',{},title), el('div',{class:'row'}, em.row, lb))};
+  };
+  const coreEditors = coreKeys.map(mkBtnRow);
+  const toolEditors = toolKeys.map(mkBtnRow);
+
+  v.replaceChildren(
+    el('div',{class:'grid g2'},
+      el('div',{class:'card'},
+        el('h2',{},'Phòng Ticket & Trạng Thái'),
+        el('label',{},'Ping khi mở'), fPing,
+        el('div',{class:'grid g2',style:'margin-top:6px'},
+          el('div',{},el('label',{},'Icon chờ nhận'), fWaitEm.row),
+          el('div',{},el('label',{},'Chữ chờ nhận'), fWait)
+        ),
+        el('div',{class:'grid g2',style:'margin-top:6px'},
+          el('div',{},el('label',{},'Icon đã nhận'), fClaimEm.row),
+          el('div',{},el('label',{},'Chữ đã nhận'), fClaimTxt)
+        ),
+        el('label',{},'Tin khi Staff Claim'), fClaim,
+        el('label',{},'Ghi chú thêm (trống = gọn)'), fHint
+      ),
+      el('div',{class:'card'},
+        el('h2',{},'Chính Sách Bảo Hành & Bảo Mật'),
+        el('div',{class:'row'}, el('div',{},el('label',{},'Icon tiêu đề'), fWarEm.row), el('div',{},el('label',{},'Tiêu đề'), fWT)),
+        el('label',{},'Nội dung'), fWD
+      )
     ),
-    el('div',{class:'card'},
-      el('h2',{},'Bảo hành'),
-      el('label',{},'Tiêu đề'), fWT,
-      el('label',{},'Nội dung'), fWD
-    )
-  ), el('button',{class:'btn',type:'button',onclick:async()=>{
-    cfg.ticket_inside = {...ti, welcome_ping:fPing.value, status_waiting_text:fWait.value, claim_reply:fClaim.value, welcome_hint:fHint.value};
-    cfg.warranty = {...war, title:fWT.value, description:fWD.value};
-    await api('/menus-ui-config','PUT',cfg);
-    toast('Đã lưu');
-  }},'Lưu cấu hình'));
+    el('div',{class:'grid g2'},
+      el('div',{class:'card'},
+        el('h2',{},'Icon & Nhãn 3 Nút Lõi (Row 0)'),
+        ...coreEditors.map(x=>x.node)
+      ),
+      el('div',{class:'card'},
+        el('h2',{},'Icon & Nhãn Menu Tiện Ích Ticket (Row 1)'),
+        el('div',{class:'hint',style:'margin-bottom:8px'},'Danh sách chuyển 6 mục ở Row 2 được bảo toàn nguyên vẹn riêng biệt.'),
+        ...toolEditors.map(x=>x.node)
+      )
+    ),
+    el('button',{class:'btn',type:'button',onclick:async()=>{
+      const nextBtns = {...btns};
+      [...coreEditors, ...toolEditors].forEach(x => { nextBtns[x.k] = {emoji: x.em.get().trim(), label: x.lb.value.trim()}; });
+      cfg.ticket_inside = {
+        ...ti,
+        welcome_ping: fPing.value,
+        status_waiting_emoji: fWaitEm.get().trim(),
+        status_waiting_text: fWait.value,
+        status_claimed_emoji: fClaimEm.get().trim(),
+        status_claimed_text: fClaimTxt.value,
+        claim_reply: fClaim.value,
+        welcome_hint: fHint.value,
+        buttons: nextBtns
+      };
+      cfg.warranty = {...war, emoji: fWarEm.get().trim(), title: fWT.value, description: fWD.value};
+      await api('/menus-ui-config','PUT',cfg);
+      toast('Đã lưu toàn bộ Icon & Cấu hình trong Ticket!');
+    }},'Lưu cấu hình Ticket')
+  );
 }
 
 async function renderQrUi(v){
   const res = await api('/qr-config');
   const c = res.config || {};
   const fMin=el('input',{type:'number',class:'mono',value:c.qr_minutes||10});
+  const fTitleEm=makeEmojiField(c.qr_title_emoji||'','Icon tiêu đề QR');
+  const fBullet=makeEmojiField(c.qr_bullet||'·','Icon đầu dòng');
+  const fAmtEm=makeEmojiField(c.qr_amount_emoji||'','Icon số tiền');
+  const fNoteEm=makeEmojiField(c.qr_note_emoji||'','Icon nội dung CK');
+  const fExpIcon=makeEmojiField(c.expired_emoji||'','Icon hết hạn');
+  const fPaidIcon=makeEmojiField(c.paid_emoji||'','Icon tiền về');
   const fT=el('input',{type:'text',value:c.qr_title||'VietQR · {minutes}p'});
-  const fC=el('input',{type:'color',value:c.qr_color||'#1E1F22'});
+  const fC=el('input',{type:'color',value:c.qr_color||'#2B2D31'});
   const fF=el('input',{type:'text',value:c.qr_bottom_footer||'{code} · {minutes}p'});
   const fPaidT=el('input',{type:'text',value:c.paid_title||'Đã nhận · {amount}'});
-  const fPaidC=el('input',{type:'color',value:c.paid_color||'#23A559'});
+  const fPaidC=el('input',{type:'color',value:c.paid_color||'#57F287'});
   const fExpT=el('input',{type:'text',value:c.expired_title||'Hết hạn · {code}'});
   const fExpN=el('input',{type:'text',value:c.expired_notice_text||'QR `{code}` hết hạn.'});
 
   v.replaceChildren(el('div',{class:'card'},
-    el('h2',{},'Giao diện Embed .qr & SePay'),
+    el('h2',{},'Giao diện & Icon Embed .qr & SePay'),
     el('div',{class:'grid g3'},
       el('div',{},el('label',{},'Hạn QR (phút)'),fMin),
       el('div',{},el('label',{},'Tiêu đề .qr'),fT),
       el('div',{},el('label',{},'Màu .qr'),fC)
+    ),
+    el('div',{class:'grid g3',style:'margin-top:8px'},
+      el('div',{},el('label',{},'Icon tiêu đề .qr'),fTitleEm.row),
+      el('div',{},el('label',{},'Icon đầu dòng'),fBullet.row),
+      el('div',{},el('label',{},'Icon số tiền'),fAmtEm.row)
+    ),
+    el('div',{class:'grid g3',style:'margin-top:8px'},
+      el('div',{},el('label',{},'Icon nội dung CK'),fNoteEm.row),
+      el('div',{},el('label',{},'Icon tiền về'),fPaidIcon.row),
+      el('div',{},el('label',{},'Icon hết hạn'),fExpIcon.row)
     ),
     el('label',{},'Footer .qr'), fF,
     el('div',{class:'grid g2'},
@@ -2069,8 +2218,20 @@ async function renderQrUi(v){
     ),
     el('div',{style:'margin-top:12px'},
       el('button',{class:'btn',type:'button',onclick:async()=>{
-        await api('/qr-config','PUT',{...c, qr_minutes:parseInt(fMin.value||'10',10)||10, qr_title:fT.value, qr_color:fC.value, qr_bottom_footer:fF.value, paid_title:fPaidT.value, paid_color:fPaidC.value, expired_title:fExpT.value, expired_notice_text:fExpN.value});
-        toast('Đã lưu QR UI');
+        await api('/qr-config','PUT',{
+          ...c,
+          qr_minutes:parseInt(fMin.value||'10',10)||10,
+          qr_title_emoji:fTitleEm.get().trim(),
+          qr_bullet:fBullet.get().trim()||'·',
+          qr_amount_emoji:fAmtEm.get().trim(),
+          qr_note_emoji:fNoteEm.get().trim(),
+          paid_emoji:fPaidIcon.get().trim(),
+          expired_emoji:fExpIcon.get().trim(),
+          qr_title:fT.value, qr_color:fC.value, qr_bottom_footer:fF.value,
+          paid_title:fPaidT.value, paid_color:fPaidC.value,
+          expired_title:fExpT.value, expired_notice_text:fExpN.value
+        });
+        toast('Đã lưu QR UI & Icon!');
       }},'Lưu')
     )
   ));
@@ -2079,16 +2240,20 @@ async function renderQrUi(v){
 async function renderBanggia(v){
   const res = await api('/banggia-config'); const c = res.config || {};
   const fT=el('input',{type:'text',value:c.title||'Bảng giá'});
+  const fBul=makeEmojiField(c.bullet_emoji||'','Icon đầu dòng bảng giá');
   const fD=el('textarea',{}); fD.value=c.description||'';
   const fB=el('textarea',{placeholder:'Để trống = tự lấy từ Sản phẩm'}); fB.value=c.body||'';
   const fBan=el('input',{type:'text',value:c.banner_url||'server',placeholder:'server hoặc https://...'});
   const ch=chanSelect('0');
-  async function save(){ await api('/banggia-config','PUT',{...c, title:fT.value, description:fD.value, body:fB.value, banner_url:fBan.value.trim()}); toast('Đã lưu'); }
+  async function save(){ await api('/banggia-config','PUT',{...c, title:fT.value, bullet_emoji:fBul.get().trim(), description:fD.value, body:fB.value, banner_url:fBan.value.trim()}); toast('Đã lưu'); }
   v.replaceChildren(el('div',{class:'card'},
     el('h2',{},'Bảng giá (.banggia)'),
-    el('label',{},'Tiêu đề'), fT,
-    el('label',{},'Mô tả (trống = gọn)'), fD,
-    el('label',{},'Nội dung tự do (trống = đồng bộ Sản phẩm)'), fB,
+    el('div',{class:'grid g2'},
+      el('div',{},el('div',{class:'row'},el('label',{style:'margin:0'},'Tiêu đề'),makeEmojiInsertBtn(fT)), fT),
+      el('div',{},el('label',{},'Icon đầu dòng'), fBul.row)
+    ),
+    el('div',{class:'row',style:'margin-top:8px'},el('label',{style:'margin:0'},'Mô tả (trống = gọn)'),makeEmojiInsertBtn(fD)), fD,
+    el('div',{class:'row',style:'margin-top:8px'},el('label',{style:'margin:0'},'Nội dung tự do (trống = đồng bộ Sản phẩm)'),makeEmojiInsertBtn(fB)), fB,
     el('label',{},'Banner'), fBan,
     el('div',{class:'row',style:'margin-top:12px'},
       ch,
@@ -2099,22 +2264,52 @@ async function renderBanggia(v){
 }
 
 async function renderStorePanel(v){
-  const res = await api('/panel-config'); const c = res.config || {};
+  const [res, mRes] = await Promise.all([api('/panel-config'), api('/menus-ui-config')]);
+  const c = res.config || {};
+  const mcfg = mRes.config || {};
+  const spb = mcfg.store_panel_buttons || {};
   const fT=el('input',{type:'text',value:c.title||'Store'});
   const fD=el('textarea',{}); fD.value=c.description||'';
   const fBan=el('input',{type:'text',value:c.banner_url||'',placeholder:'Banner URL'});
   const fF=el('input',{type:'text',value:c.footer||''});
   const ch=chanSelect('0');
-  async function save(){ await api('/panel-config','PUT',{...c, title:fT.value, description:fD.value, banner_url:fBan.value.trim(), footer:fF.value}); toast('Đã lưu'); }
-  v.replaceChildren(el('div',{class:'card'},
-    el('h2',{},'Gian hàng (.storepanel)'),
-    el('label',{},'Tiêu đề'), fT,
-    el('label',{},'Mô tả'), fD,
-    el('div',{class:'grid g2'}, el('div',{},el('label',{},'Banner'),fBan), el('div',{},el('label',{},'Footer'),fF)),
-    el('div',{class:'row',style:'margin-top:12px'},
-      ch,
-      el('button',{class:'btn ghost fit',type:'button',onclick:save},'Lưu'),
-      el('button',{class:'btn fit',type:'button',onclick:async()=>{ if(ch.value==='0')return toast('Chọn kênh',true); await save(); await api('/panel/send','POST',{guild_id:S.gid,channel_id:ch.value}); toast('Đã gửi'); }},'Gửi')
+
+  const spBtnDefs = [
+    ['buy_ticket','Nút Mua Ngay','Mua Ngay','🛒'],
+    ['ask_ticket','Nút Hỗ Trợ / Bảo Hành','Hỗ Trợ / Bảo Hành','❓'],
+    ['qr','Nút VietQR','VietQR','💳'],
+    ['warranty','Nút Bảo Hành (Chi tiết SP)','Bảo Hành','🛡️']
+  ];
+  const spEditors = spBtnDefs.map(([k, lbl, defL, defE]) => {
+    const cur = spb[k] || {label:defL, emoji:defE};
+    const em = makeEmojiField(cur.emoji ?? defE, 'Icon ' + k);
+    const lb = el('input',{type:'text',value:cur.label || defL});
+    return {k, em, lb, node: el('div',{class:'opt',style:'margin-bottom:6px'}, el('label',{},lbl), el('div',{class:'row'}, em.row, lb))};
+  });
+
+  async function save(){
+    await api('/panel-config','PUT',{...c, title:fT.value, description:fD.value, banner_url:fBan.value.trim(), footer:fF.value});
+    const nextSpb = {...spb};
+    spEditors.forEach(x => { nextSpb[x.k] = {emoji:x.em.get().trim(), label:x.lb.value.trim()}; });
+    mcfg.store_panel_buttons = nextSpb;
+    await api('/menus-ui-config','PUT', mcfg);
+    toast('Đã lưu Gian hàng & Icon nút!');
+  }
+  v.replaceChildren(el('div',{class:'grid g2'},
+    el('div',{class:'card'},
+      el('h2',{},'Gian hàng (.storepanel)'),
+      el('div',{class:'row'},el('label',{style:'margin:0'},'Tiêu đề'),makeEmojiInsertBtn(fT)), fT,
+      el('div',{class:'row',style:'margin-top:8px'},el('label',{style:'margin:0'},'Mô tả'),makeEmojiInsertBtn(fD)), fD,
+      el('div',{class:'grid g2'}, el('div',{},el('label',{},'Banner'),fBan), el('div',{},el('label',{},'Footer'),fF)),
+      el('div',{class:'row',style:'margin-top:12px'},
+        ch,
+        el('button',{class:'btn ghost fit',type:'button',onclick:save},'Lưu'),
+        el('button',{class:'btn fit',type:'button',onclick:async()=>{ if(ch.value==='0')return toast('Chọn kênh',true); await save(); await api('/panel/send','POST',{guild_id:S.gid,channel_id:ch.value}); toast('Đã gửi'); }},'Gửi')
+      )
+    ),
+    el('div',{class:'card'},
+      el('h2',{},'Icon & Nhãn Nút Gian Hàng'),
+      ...spEditors.map(x=>x.node)
     )
   ));
 }
@@ -2727,7 +2922,13 @@ async function pgChannelsHub(v){
       );
       fEntryMode.value = c.entry_mode || 'reaction';
       const fContentHeader = el('input',{type:'text',value:tx.content_header ?? '# ⊹ ⋆˚࿔ G I V E A W A Y 𝜗𝜚˚⋆ ⊹',placeholder:'# ⊹ ⋆˚࿔ G I V E A W A Y 𝜗𝜚˚⋆ ⊹'});
-      const fGiftEm = makeEmojiField(em.gift||'🎁', 'Emoji Reaction / Quà', ()=>updGwPv());
+      const fGiftEm = makeEmojiField(em.gift||'', 'Emoji Quà / Reaction (trống = tự động)', ()=>updGwPv());
+      const fJoinEm = makeEmojiField(em.join||'', 'Icon dòng tham gia / đã kết thúc', ()=>updGwPv());
+      const fClockEm = makeEmojiField(em.clock||'', 'Icon đồng hồ / trạng thái', ()=>updGwPv());
+      const fHostEm = makeEmojiField(em.host||'', 'Icon Tổ chức bởi (Host)', ()=>updGwPv());
+      const fWinEm = makeEmojiField(em.winners||'', 'Icon Người chiến thắng', ()=>updGwPv());
+      const fAnnEm = makeEmojiField(em.announce||'', 'Icon Chúc mừng trúng giải', ()=>updGwPv());
+      const fErrEm = makeEmojiField(em.error||'', 'Icon Thông báo lỗi', ()=>updGwPv());
       const fHeadEm = makeEmojiField(em.header||'', 'Trống = gọn', ()=>updGwPv());
       const fTitle = el('input',{type:'text',value:tx.title||'**{prize}**'});
       const fEndTitle = el('input',{type:'text',value:tx.ended_title||'**{prize}**'});
@@ -2765,7 +2966,19 @@ async function pgChannelsHub(v){
           color: fCol.value,
           ended_color: fEndCol.value,
           button_style: fBtnStyle.value,
-          emojis: { ...em, header: fHeadEm.get().trim(), gift: fGiftEm.get().trim(), button: fBtnEm.get().trim() },
+          emojis: {
+            ...em,
+            header: fHeadEm.get().trim(),
+            gift: fGiftEm.get().trim(),
+            join: fJoinEm.get().trim(),
+            clock: fClockEm.get().trim(),
+            host: fHostEm.get().trim(),
+            winners: fWinEm.get().trim(),
+            announce: fAnnEm.get().trim(),
+            error: fErrEm.get().trim(),
+            time: fClockEm.get().trim(),
+            button: fBtnEm.get().trim()
+          },
           texts: {
             ...tx,
             content_header: fContentHeader.value.trim(),
@@ -2847,7 +3060,17 @@ async function pgChannelsHub(v){
             el('h2',{},'Giao diện Giveaway (Chuẩn Cơ sở 2 · Reaction & Emoji động)'),
             el('div',{class:'grid g2'},
               el('div',{},el('label',{},'Chế độ tham gia'), fEntryMode),
-              el('div',{},el('label',{},'Emoji Quà / Reaction'), fGiftEm.row)
+              el('div',{},el('label',{},'Emoji Quà / Reaction (gift)'), fGiftEm.row)
+            ),
+            el('div',{class:'grid g3',style:'margin-top:8px'},
+              el('div',{},el('label',{},'Icon dòng tham gia (join)'), fJoinEm.row),
+              el('div',{},el('label',{},'Icon đồng hồ / trạng thái (clock)'), fClockEm.row),
+              el('div',{},el('label',{},'Icon Tổ chức bởi (host)'), fHostEm.row)
+            ),
+            el('div',{class:'grid g3',style:'margin-top:8px'},
+              el('div',{},el('label',{},'Icon Người chiến thắng (winners)'), fWinEm.row),
+              el('div',{},el('label',{},'Icon Chúc mừng (announce)'), fAnnEm.row),
+              el('div',{},el('label',{},'Icon Báo lỗi (error)'), fErrEm.row)
             ),
             el('div',{style:'margin-top:8px'}, el('label',{},'Dòng Header trên Embed'), fContentHeader),
             el('div',{class:'grid g3',style:'margin-top:8px'},

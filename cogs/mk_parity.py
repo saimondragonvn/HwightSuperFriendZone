@@ -4509,6 +4509,112 @@ class MKParityCog(commands.Cog, name="MKParity"):
             except Exception:
                 pass
 
+    # =========================================================================
+    # 8. KHO ICON TOÀN BOT (.icons / .seticon / /icons) — TÙY CHỈNH MỌI ICON
+    # =========================================================================
+    def _build_icons_overview_embed(self, guild: discord.Guild) -> discord.Embed:
+        from core.ui_theme import get_effective_icons_catalog
+        items = get_effective_icons_catalog(self.bot, guild, self._db_path)
+        groups: Dict[str, List[str]] = {}
+        custom_count = 0
+        for it in items:
+            tag = " *(custom)*" if it["custom"] else ""
+            if it["custom"]:
+                custom_count += 1
+            eff = it["effective"] or "`(tắt)`"
+            groups.setdefault(it["group"], []).append(
+                f"{eff} `{it['key']}` — {it['label']}{tag}"
+            )
+        embed = build_mk_embed(
+            self.bot,
+            guild,
+            title=ornamental_title("KHO ICON TOÀN BOT"),
+            description=(
+                fmt_callout(
+                    f"Đang tùy chỉnh `{custom_count}/{len(items)}` icon cho server **{guild.name}**",
+                    "Dùng `.seticon <tên_key> <emoji|off|reset>` hoặc mở Web `/dash` → Menu & Bảng → Kho Icon Toàn Bot",
+                )
+            ),
+            color=COLOR_DARK,
+        )
+        for gname, lines in groups.items():
+            embed.add_field(name=f"▸ {gname}", value="\n".join(lines)[:1024], inline=False)
+        return embed
+
+    @commands.command(name="icons", aliases=["iconpack", "xemicon", "dsicon"])
+    async def cmd_icons(self, ctx: commands.Context):
+        """Xem toàn bộ 26 Icon hệ thống đang dùng cho server (Admin/Staff)."""
+        if not ctx.guild or not self._is_staff(ctx.author):
+            return await ctx.reply(reply_err(self.bot, ctx.guild, "Chỉ Staff / Admin mới được xem bảng cấu hình Icon!"))
+        await ctx.send(embed=self._build_icons_overview_embed(ctx.guild))
+
+    @commands.command(name="seticon", aliases=["doiicon", "customicon"])
+    async def cmd_seticon(self, ctx: commands.Context, key: str = "", *, emoji_val: str = ""):
+        """
+        Đổi bất kỳ Icon nào trên toàn bot cho server này (áp dụng ngay lập tức):
+          .seticon <key> <emoji | :shortcode: | off | reset>
+          .seticon resetall   -> Khôi phục toàn bộ về tự động
+        """
+        if not ctx.guild or not self._is_admin(ctx.author):
+            return await ctx.reply(reply_err(self.bot, ctx.guild, "Chỉ Admin mới có quyền tùy chỉnh Icon hệ thống!"))
+        from core.ui_theme import MK_EMOJI_META, save_custom_icons, resolve_ui_emoji
+        k = (key or "").strip().lower()
+        if not k:
+            return await ctx.send(embed=self._build_icons_overview_embed(ctx.guild))
+        if k in ("resetall", "reset_all", "clear"):
+            save_custom_icons(self._db_path, ctx.guild.id, {}, merge=False)
+            return await ctx.reply(reply_ok(self.bot, ctx.guild, "Đã khôi phục toàn bộ 26 Icon hệ thống về chế độ tự động nhận diện!"))
+        if k not in MK_EMOJI_META:
+            keys_str = ", ".join(f"`{x}`" for x in sorted(MK_EMOJI_META.keys()))
+            return await ctx.reply(reply_err(self.bot, ctx.guild, f"Không tìm thấy key icon `{k}`!\nCác key hợp lệ: {keys_str}"))
+        val = (emoji_val or "").strip()
+        if not val:
+            return await ctx.reply(reply_err(self.bot, ctx.guild, "Vui lòng nhập emoji mới (hoặc `off` để tắt, `reset` để về mặc định).", example=f"`.seticon {k} <a:ten:id>` hoặc `.seticon {k} reset`"))
+        save_custom_icons(self._db_path, ctx.guild.id, {k: val}, merge=True)
+        eff = resolve_ui_emoji(self.bot, ctx.guild, k)
+        disp = eff if eff else "`(đã tắt)`"
+        await ctx.reply(reply_ok(self.bot, ctx.guild, f"Đã cập nhật Icon `{k}` thành {disp} — áp dụng ngay toàn server!"))
+
+    @app_commands.command(name="icons", description="Xem hoặc đổi bất kỳ Icon/Emoji tùy chỉnh nào trên toàn bot")
+    @app_commands.describe(
+        key="Tên key icon muốn đổi (để trống để xem toàn bộ 26 key, hoặc nhập 'resetall')",
+        emoji="Emoji mới (<a:ten:id>, :shortcode:, Unicode, 'off' để ẩn, hoặc 'reset')",
+    )
+    async def slash_icons(self, interaction: discord.Interaction, key: Optional[str] = None, emoji: Optional[str] = None):
+        if not interaction.guild or not self._is_admin(interaction.user):
+            return await interaction.response.send_message(
+                reply_err(self.bot, interaction.guild, "Chỉ Admin mới có quyền tùy chỉnh Kho Icon hệ thống!"),
+                ephemeral=True,
+            )
+        from core.ui_theme import MK_EMOJI_META, save_custom_icons, resolve_ui_emoji
+        k = (key or "").strip().lower()
+        if not k:
+            return await interaction.response.send_message(embed=self._build_icons_overview_embed(interaction.guild), ephemeral=True)
+        if k in ("resetall", "reset_all", "clear"):
+            save_custom_icons(self._db_path, interaction.guild.id, {}, merge=False)
+            return await interaction.response.send_message(
+                reply_ok(self.bot, interaction.guild, "Đã khôi phục toàn bộ 26 Icon hệ thống về mặc định!"),
+                ephemeral=True,
+            )
+        if k not in MK_EMOJI_META:
+            return await interaction.response.send_message(
+                reply_err(self.bot, interaction.guild, f"Key `{k}` không hợp lệ! Chạy `/icons` (để trống) để xem danh sách 26 key."),
+                ephemeral=True,
+            )
+        val = (emoji or "").strip()
+        if not val:
+            eff = resolve_ui_emoji(self.bot, interaction.guild, k)
+            return await interaction.response.send_message(
+                f"Icon `{k}` hiện tại: {eff or '`(đã tắt)`'}\nDùng `/icons key:{k} emoji:<emoji mới>` để đổi.",
+                ephemeral=True,
+            )
+        save_custom_icons(self._db_path, interaction.guild.id, {k: val}, merge=True)
+        eff = resolve_ui_emoji(self.bot, interaction.guild, k)
+        await interaction.response.send_message(
+            reply_ok(self.bot, interaction.guild, f"Đã đổi Icon `{k}` thành {eff or '`(đã tắt)`'} — áp dụng ngay lập tức!"),
+            ephemeral=True,
+        )
+
 
 def _release_alias_if_shadowed(bot: commands.Bot, alias_name: str) -> None:
     """

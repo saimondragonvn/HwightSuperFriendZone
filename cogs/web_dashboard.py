@@ -1047,6 +1047,47 @@ async def h_guild_emojis(request: web.Request):
     })
 
 
+# ---------- GLOBAL UI ICON PACK API (26 SYSTEM ICONS PER GUILD) ----------
+async def h_ui_icons_get(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    from core.ui_theme import get_effective_icons_catalog
+    db_path = h.get("DB_PATH") or "bot_data.db"
+    items = get_effective_icons_catalog(bot, g, db_path)
+    return web.json_response({"ok": True, "guild_id": str(g.id), "icons": items})
+
+
+async def h_ui_icons_put(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("JSON không hợp lệ")
+    raw_icons = body.get("icons") if isinstance(body, dict) and isinstance(body.get("icons"), dict) else body
+    if not isinstance(raw_icons, dict):
+        return _err("Dữ liệu icons không hợp lệ")
+    merge = bool(body.get("merge", False)) if isinstance(body, dict) else False
+    from core.ui_theme import save_custom_icons, get_effective_icons_catalog
+    db_path = h.get("DB_PATH") or "bot_data.db"
+    save_custom_icons(db_path, g.id, raw_icons, merge=merge)
+    items = get_effective_icons_catalog(bot, g, db_path)
+    return web.json_response({"ok": True, "guild_id": str(g.id), "icons": items})
+
+
+async def h_ui_icons_reset(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    h = _helpers(bot)
+    from core.ui_theme import save_custom_icons, get_effective_icons_catalog
+    db_path = h.get("DB_PATH") or "bot_data.db"
+    save_custom_icons(db_path, g.id, {}, merge=False)
+    items = get_effective_icons_catalog(bot, g, db_path)
+    return web.json_response({"ok": True, "guild_id": str(g.id), "icons": items})
+
+
 # ---------- SEPAY & BANK API ----------
 async def h_sepay_get(request: web.Request):
     g = _guild(request)
@@ -3922,6 +3963,9 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     # Guild, Channels, Menus, Panels, Bills, Legit, Security
     r.add_get("/api/guild/{gid}", h_guild)
     r.add_get("/api/guild/{gid}/emojis", h_guild_emojis)
+    r.add_get("/api/guild/{gid}/ui-icons", h_ui_icons_get)
+    r.add_put("/api/guild/{gid}/ui-icons", h_ui_icons_put)
+    r.add_post("/api/guild/{gid}/ui-icons/reset", h_ui_icons_reset)
     r.add_get("/api/guild/{gid}/legit-status", h_legit_status)
     r.add_post("/api/guild/{gid}/legit-sync", h_legit_sync)
     r.add_post("/api/guild/{gid}/settings", h_set_settings)

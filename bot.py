@@ -5875,34 +5875,73 @@ GIVEAWAY_MKBOT_EMOJI_META: Dict[str, Tuple[int, Tuple[str, ...], str]] = {
 _FINISHING_GIVEAWAYS: set[int] = set()
 
 
+_GIVEAWAY_TO_GLOBAL_ICON_KEY: Dict[str, str] = {
+    "gift": "gift",
+    "join": "user_id",
+    "clock": "clock",
+    "host": "star",
+    "winners": "user",
+    "announce": "ga",
+    "error": "no",
+}
+
+_BRANCH2_DEFAULT_EMOJI_IDS: set[int] = {
+    meta[0] for meta in GIVEAWAY_MKBOT_EMOJI_META.values() if meta[0]
+}
+
+
 def _resolve_giveaway_emoji(guild: Optional[discord.Guild], cfg: dict, key: str) -> str:
-    """Resolve Giveaway emoji safely for multi-guild portability (Branch-2 ID -> Server match -> Unicode fallback)."""
+    """
+    Resolve Giveaway emoji with full admin customizability across all servers:
+      1) Explicit value in giveaway_config.json (never drops user's custom emoji; skips inaccessible Branch-2 default placeholder IDs)
+      2) Per-guild Global UI Icon Pack override (SQLite guild_ui_configs key='ui_icons')
+      3) Accessible Branch-2 ID -> Guild matching emoji -> Clean Unicode fallback
+    """
     em_map = (cfg or {}).get("emojis", {}) or {}
     raw = str(em_map.get(key) or "").strip()
     by_id, by_name = _build_emoji_registry(guild)
     pref_id, pref_names, uni_fb = GIVEAWAY_MKBOT_EMOJI_META.get(key, (0, (), ""))
 
-    if raw and raw.lower() not in ("none", "null"):
+    if raw:
+        if raw.lower() in ("off", "none", "null"):
+            return ""
         m = _CUSTOM_EMOJI_TOKEN_RE.fullmatch(raw)
         if m:
             eid = int(m.group(3))
             if eid in by_id:
                 rname, ranim = by_id[eid]
                 return f"<{'a' if (ranim or m.group(1)) else ''}:{rname}:{eid}>"
-            hit = by_name.get(m.group(2).lower())
-            if hit:
-                return f"<{'a' if hit[2] else ''}:{hit[0]}:{hit[1]}>"
+            # If this is NOT a legacy Branch-2 default placeholder ID, honor the user's explicit custom emoji!
+            if eid not in _BRANCH2_DEFAULT_EMOJI_IDS:
+                return raw
+            # Otherwise fall through to Global Icon Pack / current server match
         elif re.fullmatch(r":([A-Za-z0-9_~-]{1,32}):", raw):
             hit = by_name.get(raw.strip(":").lower())
             if hit:
                 return f"<{'a' if hit[2] else ''}:{hit[0]}:{hit[1]}>"
         elif raw.isdigit() and 15 <= len(raw) <= 25:
-            if int(raw) in by_id:
-                rname, ranim = by_id[int(raw)]
+            eid = int(raw)
+            if eid in by_id:
+                rname, ranim = by_id[eid]
                 return f"<{'a' if ranim else ''}:{rname}:{raw}>"
         else:
             return raw
 
+    # Priority 2: Check Per-Guild Global UI Icon Pack override (SQLite)
+    global_key = _GIVEAWAY_TO_GLOBAL_ICON_KEY.get(key)
+    if global_key:
+        try:
+            from core.ui_theme import load_custom_icons, _resolve_raw_override
+            gid = getattr(guild, "id", 0) if guild is not None else 0
+            overrides = load_custom_icons(DB_PATH, gid)
+            if global_key in overrides:
+                resolved_ov = _resolve_raw_override(overrides[global_key], by_id, by_name)
+                if resolved_ov is not None:
+                    return resolved_ov
+        except Exception:
+            pass
+
+    # Priority 3: Accessible Branch-2 ID -> Server name match -> Unicode fallback
     if pref_id and pref_id in by_id:
         rname, ranim = by_id[pref_id]
         return f"<{'a' if ranim else ''}:{rname}:{pref_id}>"

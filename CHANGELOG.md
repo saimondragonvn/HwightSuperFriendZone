@@ -2,6 +2,19 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.10.0] — 2026-12-20 11:01:30
+- **Release**: `v1.10.0 — Ho-tro-tuy-chinh-100-icon-toan (2026-12-20)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.9.0`)
+- **Summary**: Ho tro tuy chinh 100% Icon toan bot (Kho 26 Icon, Giveaway, Trong Ticket, QR, Bang gia, Gian hang, /icons)
+- **Diff Stat**: `6 files changed, 724 insertions(+), 61 deletions(-)`
+- **Key Files**:
+- ~ `bot.py` (modified)
+- ~ `cogs/mk_parity.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `core/__init__.py` (modified)
+- ~ `core/ui_theme.py` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.9.0] — 2026-12-20 10:27:35
 - **Release**: `v1.9.0 — Hop-nhat-tinh-nang-mkbot-toi-uu (2026-12-20)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.8.0`)
