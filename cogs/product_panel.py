@@ -31,13 +31,46 @@ from discord import ui, app_commands
 # Múi giờ Việt Nam (UTC+7)
 VN_TZ = timezone(timedelta(hours=7))
 
-# Bảng màu chuẩn Lowkey Minimal
-COLOR_CYAN = 0x1E1F22
-COLOR_GOLD = 0x2B2D31
-COLOR_SUCCESS = 0x23A559
-COLOR_DANGER = 0xDA373C
-COLOR_DARK = 0x1E1F22
-COLOR_PURPLE = 0x2B2D31
+# Bảng màu chuẩn mkbot 08.11.26 (Seamless Dark Discord)
+try:
+    from core.ui_theme import (
+        COLOR_DARK,
+        COLOR_SUCCESS,
+        COLOR_DANGER,
+        COLOR_WARNING,
+        COLOR_BRAND,
+        ornamental_title,
+        fmt_callout,
+        fmt_kv,
+        fmt_vnd,
+    )
+except Exception:
+    COLOR_DARK = 0x2B2D31
+    COLOR_SUCCESS = 0x57F287
+    COLOR_DANGER = 0xED4245
+    COLOR_WARNING = 0xFEE75C
+    COLOR_BRAND = 0x5865F2
+
+    def ornamental_title(text: str) -> str:
+        return f"✦•┈๑⋅⋯ {text.strip().upper()} ⋯⋅๑┈·✦"
+
+    def fmt_callout(headline: str, subline: str = "") -> str:
+        base = f"**`୧` ⋅ {headline}**"
+        return f"{base}\n> * __**{subline}**__" if subline else base
+
+    def fmt_kv(icon: str, label: str, value: Any, code: bool = True) -> str:
+        val_str = f"`{value}`" if code else str(value)
+        return f"• {icon} **{label}:** {val_str}" if icon else f"• **{label}:** {val_str}"
+
+    def fmt_vnd(amount: int) -> str:
+        try:
+            return f"{int(amount):,}đ".replace(",", ".")
+        except Exception:
+            return "0đ"
+
+COLOR_CYAN = COLOR_DARK
+COLOR_GOLD = COLOR_DARK
+COLOR_PURPLE = COLOR_DARK
 
 # Đường dẫn Database SQLite
 railway_vol = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
@@ -281,21 +314,115 @@ def ensure_products_file():
             print(f"⚠️ [STORE PANEL] Không thể tạo file catalog: {e}")
 
 
-def load_products() -> List[Dict[str, Any]]:
-    """Đọc danh sách sản phẩm từ file JSON."""
+def _normalize_sqlite_product(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Chuẩn hóa dòng từ bảng SQLite `products` sang cấu trúc thống nhất cho Discord Panel."""
+    price = int(row.get("price") or 0)
+    slug = str(row.get("slug") or row.get("id") or "item").strip()
+    w_days = int(row.get("warranty_days") or 0)
+    w_disp = str(row.get("warranty_display") or row.get("warranty") or "").strip()
+    if not w_disp and w_days > 0:
+        w_disp = f"Bảo hành 1 đổi 1 trong {w_days} ngày"
+    p_disp = str(row.get("price_display") or "").strip() or fmt_vnd(price)
+    stock_val = str(row.get("stock_status") or row.get("stock") or "Còn hàng").strip()
+    return {
+        "id": slug,
+        "slug": slug,
+        "name": str(row.get("name") or "Sản phẩm").strip(),
+        "category": str(row.get("category") or "Khác").strip() or "Khác",
+        "price": price,
+        "price_display": p_disp,
+        "stock": stock_val,
+        "stock_status": stock_val,
+        "badge": str(row.get("badge") or "").strip(),
+        "description": str(row.get("description") or "").strip(),
+        "warranty": w_disp,
+        "warranty_display": w_disp,
+        "warranty_days": w_days,
+        "renewal_cycle_days": int(row.get("renewal_cycle_days") or 0),
+        "image_url": str(row.get("image_url") or "").strip(),
+    }
+
+
+def _resolve_catalog_scope(guild_id: Optional[int]) -> str:
+    if guild_id:
+        try:
+            from core.branch_service import resolve_scope_key
+            return resolve_scope_key(DB_PATH, int(guild_id), "catalog")
+        except Exception:
+            pass
+    return "global"
+
+
+def load_products(guild_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Đọc danh sách sản phẩm ưu tiên từ SQLite `products` (hỗ trợ multi-branch), fallback JSON nếu cần."""
+    try:
+        from core.branch_service import get_products_for_scope
+        scope_key = _resolve_catalog_scope(guild_id)
+        rows = get_products_for_scope(DB_PATH, scope_key, active_only=True)
+        if rows:
+            return [_normalize_sqlite_product(r) for r in rows]
+    except Exception:
+        pass
+
     ensure_products_file()
     try:
         with open(PRODUCTS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            if isinstance(data, list):
-                return data
+            if isinstance(data, list) and data:
+                return [_normalize_sqlite_product(x) for x in data if isinstance(x, dict)]
     except Exception as e:
         print(f"⚠️ [STORE PANEL] Lỗi đọc {PRODUCTS_FILE}: {e}")
-    return get_default_catalog()
+    return [_normalize_sqlite_product(x) for x in get_default_catalog()]
 
 
-def save_products(products: List[Dict[str, Any]]) -> bool:
-    """Lưu danh sách sản phẩm vào file JSON."""
+def save_products(products: List[Dict[str, Any]], guild_id: Optional[int] = None) -> bool:
+    """Lưu danh sách sản phẩm vào SQLite `products` và đồng bộ ngược ra data/store_products.json."""
+    scope_key = _resolve_catalog_scope(guild_id)
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    sqlite_ok = False
+    try:
+        with get_db() as conn:
+            conn.execute("DELETE FROM products WHERE scope_key = ?", (scope_key,))
+            for idx, item in enumerate(products):
+                norm = _normalize_sqlite_product(item)
+                slug = re.sub(r"[^a-z0-9_-]+", "_", norm["id"].lower()).strip("_") or f"prod_{idx + 1}"
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO products (
+                        scope_key, slug, name, category, price, price_display,
+                        stock_status, badge, description, warranty_days, warranty_display,
+                        renewal_cycle_days, image_url, sort_order, is_active, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        scope_key,
+                        slug,
+                        norm["name"],
+                        norm["category"],
+                        int(norm["price"]),
+                        norm["price_display"],
+                        norm["stock"],
+                        norm["badge"],
+                        norm["description"],
+                        int(norm["warranty_days"]),
+                        norm["warranty"],
+                        int(norm["renewal_cycle_days"]),
+                        norm["image_url"],
+                        idx,
+                        now_ts,
+                    ),
+                )
+            conn.commit()
+            sqlite_ok = True
+        try:
+            from core.branch_service import sync_products_to_json_backup
+            sync_products_to_json_backup(DB_PATH, scope_key, BASE_DIR)
+            return True
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"⚠️ [STORE PANEL] Lỗi ghi SQLite products ({scope_key}): {e}")
+
     ensure_products_file()
     try:
         with open(PRODUCTS_FILE, "w", encoding="utf-8") as f:
@@ -303,13 +430,13 @@ def save_products(products: List[Dict[str, Any]]) -> bool:
         return True
     except Exception as e:
         print(f"⚠️ [STORE PANEL] Lỗi ghi {PRODUCTS_FILE}: {e}")
-        return False
+        return sqlite_ok
 
 
-def get_product_by_id(p_id: str) -> Optional[Dict[str, Any]]:
-    """Tìm 1 sản phẩm theo ID."""
+def get_product_by_id(p_id: str, guild_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """Tìm 1 sản phẩm theo ID/slug (ưu tiên SQLite theo phạm vi branch của server)."""
     clean_id = p_id.strip().lower()
-    for p in load_products():
+    for p in load_products(guild_id=guild_id):
         if p.get("id", "").strip().lower() == clean_id:
             return p
     return None
@@ -434,14 +561,19 @@ async def create_private_purchase_ticket(
     except Exception:
         pass
 
+    price_txt = product.get("price_display") or fmt_vnd(product.get("price", 0))
     embed = discord.Embed(
-        title=f"#TICKET{ticket_num}",
+        title=ornamental_title(f"TICKET #{ticket_num}"),
         description=(
-            f"{user.mention} · **{product['name']}**\n"
-            f"`{product.get('price_display', str(product.get('price', 0)) + 'đ')}` · Mã: `TICKET{ticket_num}` · Chờ nhận"
+            f"{fmt_callout(f'Xin chào {user.mention}, cảm ơn bạn đã mở Ticket!', 'Đội ngũ Staff sẽ tiếp nhận và hỗ trợ bạn ngay.')}\n\n"
+            f"{fmt_kv('🏷️', 'Sản phẩm', product['name'])}\n"
+            f"{fmt_kv('💳', 'Giá niêm yết', price_txt)}\n"
+            f"{fmt_kv('🪪', 'Mã giao dịch', f'TICKET{ticket_num}')}\n"
+            f"• ⏳ **Trạng thái:** Đang chờ nhân viên tiếp nhận"
         ),
         color=COLOR_DARK,
     )
+    embed.set_footer(text=f"{guild.name} - Uy Tín Tạo Nên Thương Hiệu")
 
     view = TicketControlView(guild=guild) if TicketControlView else TicketDetailView(product=product, ticket_code=f"TICKET{ticket_num}")
     await ticket_channel.send(
@@ -463,18 +595,15 @@ def load_panel_config() -> Dict[str, Any]:
         except Exception:
             pass
     return {
-        "title": "✨🛒 GIAN HÀNG SẢN PHẨM & DỊCH VỤ SỐ CHÍNH HÃNG 🛒✨",
+        "title": ornamental_title("GIAN HÀNG DỊCH VỤ SỐ"),
         "description": (
-            "Chào mừng quý khách đến với Store!\n"
-            "Hệ thống cung cấp tài khoản bản quyền, Discord Nitro, tiện ích AI & dịch vụ số uy tín.\n\n"
-            "🛡️ **CAM KẾT CHẤT LƯỢNG:**\n"
-            "• ✅ **Bảo hành 1 đổi 1 Full thời gian** – Giao hàng siêu tốc trong 1 phút.\n"
-            "• 🔒 **Bảo mật tuyệt đối:** Giao dịch qua Ticket riêng tư 1-1, chống lộ thông tin.\n"
-            "• ⚡ **Thanh toán tự động:** Hỗ trợ quét mã VietQR tự động xác nhận số dư.\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            f"{fmt_callout('Chào mừng quý khách đến với gian hàng!', 'Chọn sản phẩm ở menu bên dưới để xem chi tiết, giá và chính sách bảo hành.')}\n\n"
+            "• 🛡️ **Bảo hành 1 đổi 1 rõ ràng** — Hỗ trợ tra cứu qua `/baohanh`.\n"
+            "• 🔒 **Giao dịch kín 1-1** — Tự động lưu HTML Transcript.\n"
+            "• ⚡ **Thanh toán VietQR tự động** — Xác nhận nhanh trong vài giây."
         ),
-        "banner_url": "https://i.postimg.cc/V6Y6xgqd/25e129f1fc122f74a6ba2a1a4db3184f.gif",
-        "footer": "Hệ Thống Bán Hàng Tự Động 24/7"
+        "banner_url": "",
+        "footer": "Uy Tín Tạo Nên Thương Hiệu • Hỗ Trợ 24/7",
     }
 
 
@@ -521,9 +650,9 @@ def _get_server_emojis_cycle(guild: Optional[discord.Guild]) -> List[str]:
 
 
 def build_store_panel_embed(guild: Optional[discord.Guild] = None, category_filter: Optional[str] = None) -> discord.Embed:
-    """Embed Gian Hàng lowkey tối giản, ít text nhất."""
+    """Embed Gian Hàng chuẩn mkbot 08.11.26 Seamless Dark (#2B2D31), đọc từ SQLite products."""
     guild_name = guild.name if guild else "Store"
-    all_products = load_products()
+    all_products = load_products(guild_id=guild.id if guild else None)
     panel_cfg = load_panel_config()
 
     if category_filter:
@@ -547,17 +676,21 @@ def build_store_panel_embed(guild: Optional[discord.Guild] = None, category_filt
 
     if category_filter:
         cat_display = list(categories.keys())[0] if categories else category_filter
-        title = _resolve_server_emojis(guild, cat_display)
-        desc = None
+        title = ornamental_title(_resolve_server_emojis(guild, cat_display))
+        desc = fmt_callout(f"Danh mục {cat_display}", "Chọn sản phẩm ở menu bên dưới để xem chi tiết & đặt hàng.")
     else:
-        raw_title = (panel_cfg.get("title") or "Store").strip()
+        raw_title = (panel_cfg.get("title") or ornamental_title("GIAN HÀNG DỊCH VỤ SỐ")).strip()
         title = _resolve_server_emojis(guild, raw_title)
         desc_raw = (panel_cfg.get("description") or "").strip()
-        desc = _resolve_server_emojis(guild, desc_raw.replace("{guild_name}", guild_name)) if desc_raw else None
+        desc = (
+            _resolve_server_emojis(guild, desc_raw.replace("{guild_name}", guild_name))
+            if desc_raw
+            else fmt_callout("Chọn sản phẩm bên dưới để xem chi tiết & mở Ticket.", "Hỗ trợ 1-1 nhanh chóng • Bảo hành rõ ràng")
+        )
 
     embed = discord.Embed(
-        title=title,
-        description=desc,
+        title=title[:256],
+        description=desc[:4096] if desc else None,
         color=COLOR_DARK,
     )
 
@@ -567,9 +700,11 @@ def build_store_panel_embed(guild: Optional[discord.Guild] = None, category_filt
             p_emoji = _resolve_server_emojis(guild, str(it.get("emoji") or "").strip())
             p_name = _resolve_server_emojis(guild, it.get("name", "Item"))
             full_name = f"{p_emoji} {p_name}".strip() if p_emoji else p_name
-            item_lines.append(f"{full_name} — `{it.get('price_display', str(it.get('price')) + 'đ')}`")
+            price_str = it.get("price_display") or fmt_vnd(it.get("price", 0))
+            badge = f" `{it['badge']}`" if it.get("badge") else ""
+            item_lines.append(f"• {full_name}{badge} — **`{price_str}`**")
         if len(items) > 8:
-            item_lines.append(f"+{len(items) - 8} mục khác")
+            item_lines.append(f"> *+{len(items) - 8} sản phẩm khác trên Web Menu*")
         embed.add_field(
             name=_resolve_server_emojis(guild, cat_name)[:256],
             value="\n".join(item_lines) if item_lines else "-",
@@ -591,19 +726,20 @@ def build_store_panel_embed(guild: Optional[discord.Guild] = None, category_filt
         banner_url = (panel_cfg.get("banner_url") or "").strip() or None
     if not banner_url and guild and guild.banner:
         banner_url = guild.banner.url
-    if banner_url:
+    if banner_url and banner_url.startswith("http"):
         embed.set_image(url=banner_url)
 
-    footer_text = (panel_cfg.get("footer") or "").strip()
-    if footer_text:
-        embed.set_footer(text=footer_text)
+    footer_text = (panel_cfg.get("footer") or "").strip() or f"{guild_name} - Uy Tín Tạo Nên Thương Hiệu"
+    if len(products) > 25:
+        footer_text = f"{footer_text} • Tổng {len(products)} sản phẩm (xem đầy đủ trên Web Menu)"
+    embed.set_footer(text=footer_text[:2048])
     return embed
 
 
 class ProductSelectMenu(ui.Select):
-    """Dropdown Menu cho phép khách chọn xem từng sản phẩm (Hỗ trợ Custom Emoji động & lọc theo danh mục)."""
+    """Dropdown Menu cho phép khách chọn xem từng sản phẩm từ SQLite (Hỗ trợ Custom Emoji động & lọc danh mục)."""
     def __init__(self, category_filter: Optional[str] = None, guild: Optional[discord.Guild] = None):
-        all_products = load_products()
+        all_products = load_products(guild_id=guild.id if guild else None)
         if category_filter:
             clean_filter = category_filter.strip().lower()
             products = [
@@ -628,7 +764,7 @@ class ProductSelectMenu(ui.Select):
         options = []
         for p in products:
             p_name = str(p.get("name") or "Sản phẩm").strip()
-            p_price = p.get("price_display", str(p.get("price", 0)) + "đ")
+            p_price = p.get("price_display") or fmt_vnd(p.get("price", 0))
 
             emoji = None
             label_text = p_name
@@ -667,7 +803,12 @@ class ProductSelectMenu(ui.Select):
                 )
             )
 
-        placeholder_txt = "Chọn sản phẩm..."
+        if not options:
+            options.append(
+                discord.SelectOption(label="Chưa có sản phẩm", value="_empty", description="Admin vui lòng thêm sản phẩm")
+            )
+
+        placeholder_txt = "🛍️ Chọn sản phẩm để xem chi tiết & đặt hàng..."
         try:
             from bot import load_menus_ui_config
             ph = load_menus_ui_config().get("store_panel_buttons", {}).get("select_placeholder")
@@ -682,36 +823,49 @@ class ProductSelectMenu(ui.Select):
             max_values=1,
             options=options,
             custom_id="store_panel:select_product",
+            row=0,
         )
 
     async def callback(self, interaction: discord.Interaction):
         selected_id = self.values[0]
-        product = get_product_by_id(selected_id)
+        product = get_product_by_id(selected_id, guild_id=interaction.guild_id)
         if not product:
-            return await interaction.response.send_message("Sản phẩm không tồn tại.", ephemeral=True)
+            return await interaction.response.send_message("❌ Sản phẩm không tồn tại hoặc đã tạm ẩn.", ephemeral=True)
+
+        price_disp = product.get("price_display") or fmt_vnd(product.get("price", 0))
+        stock_disp = product.get("stock") or "Còn hàng"
+        badge_line = f" · `{product['badge']}`" if product.get("badge") else ""
 
         desc_lines = [
-            f"**`{product.get('price_display', str(product.get('price', 0)) + 'đ')}`** · `{product.get('stock', 'Còn hàng')}`",
+            fmt_callout(f"{product['name']}{badge_line}", f"Giá: {price_disp} • Trạng thái: {stock_disp}"),
+            "",
         ]
         if product.get("description"):
             desc_lines.append(product["description"])
+            desc_lines.append("")
         if product.get("warranty"):
-            desc_lines.append(f"BH: {product['warranty']}")
+            desc_lines.append(fmt_kv("🛡️", "Bảo hành", product["warranty"]))
+        elif int(product.get("warranty_days") or 0) > 0:
+            desc_lines.append(fmt_kv("🛡️", "Bảo hành", f"1 đổi 1 trong {product['warranty_days']} ngày"))
+        if int(product.get("renewal_cycle_days") or 0) > 0:
+            desc_lines.append(fmt_kv("🔔", "Chu kỳ gia hạn", f"{product['renewal_cycle_days']} ngày (tự nhắc gia hạn)"))
 
         embed = discord.Embed(
-            title=_resolve_server_emojis(interaction.guild, product["name"])[:256],
+            title=ornamental_title("CHI TIẾT SẢN PHẨM"),
             description=_resolve_server_emojis(interaction.guild, "\n".join(desc_lines))[:4096],
             color=COLOR_DARK,
         )
-        if product.get("image_url"):
+        if product.get("image_url") and str(product["image_url"]).startswith("http"):
             embed.set_image(url=product["image_url"])
+        brand_name = interaction.guild.name if interaction.guild else "Store"
+        embed.set_footer(text=f"{brand_name} - Uy Tín Tạo Nên Thương Hiệu • Dùng /baohanh khi cần hỗ trợ")
 
         view = ProductActionView(product_id=selected_id, guild=interaction.guild)
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
 
 class ProductPanelMainView(ui.View):
-    """View chính Gian Hàng (Lowkey minimal, Persistent 24/7)."""
+    """View chính Gian Hàng chuẩn mkbot 08.11.26 (Row 0: ProductSelectMenu | Row 1: 3 nút gọn)."""
     def __init__(self, category_filter: Optional[str] = None, guild: Optional[discord.Guild] = None):
         super().__init__(timeout=None)
         self.category_filter = category_filter
@@ -719,27 +873,29 @@ class ProductPanelMainView(ui.View):
         try:
             from bot import load_menus_ui_config, parse_discord_emoji
             spb = load_menus_ui_config().get("store_panel_buttons", {})
-            btn_map = {
-                "buy_ticket": self.open_buy_ticket_btn,
-                "ask_ticket": self.open_general_ticket,
-                "qr": self.view_general_qr,
-                "warranty": self.view_warranty,
-                "refresh": self.refresh_panel,
+            btn_defaults = {
+                "buy_ticket": (self.open_buy_ticket_btn, "Mua Ngay", "🛒"),
+                "ask_ticket": (self.open_general_ticket, "Hỗ Trợ / Bảo Hành", "❓"),
+                "qr": (self.view_general_qr, "VietQR", "💳"),
             }
-            for k, btn_obj in btn_map.items():
+            for k, (btn_obj, def_lbl, def_emj) in btn_defaults.items():
                 bc = spb.get(k)
                 if isinstance(bc, dict):
                     lbl = str(bc.get("label") or "").strip()
-                    if lbl:
-                        btn_obj.label = lbl[:80]
+                    btn_obj.label = (lbl or def_lbl)[:80]
                     raw_em = str(bc.get("emoji") or "").strip()
-                    btn_obj.emoji = parse_discord_emoji(raw_em, guild) if raw_em else None
+                    if raw_em:
+                        parsed = parse_discord_emoji(raw_em, guild)
+                        btn_obj.emoji = parsed if parsed else def_emj
+                    else:
+                        btn_obj.emoji = def_emj
         except Exception:
             pass
 
     @ui.button(
-        label="Mua",
-        style=discord.ButtonStyle.secondary,
+        label="Mua Ngay",
+        emoji="🛒",
+        style=discord.ButtonStyle.success,
         custom_id="store_panel:btn_buy_ticket",
         row=1,
     )
@@ -751,8 +907,9 @@ class ProductPanelMainView(ui.View):
             await interaction.response.send_modal(GeneralTicketModal())
 
     @ui.button(
-        label="Hỏi / BH",
-        style=discord.ButtonStyle.secondary,
+        label="Hỗ Trợ / Bảo Hành",
+        emoji="❓",
+        style=discord.ButtonStyle.primary,
         custom_id="store_panel:btn_general_ticket",
         row=1,
     )
@@ -760,7 +917,8 @@ class ProductPanelMainView(ui.View):
         await interaction.response.send_modal(GeneralTicketModal())
 
     @ui.button(
-        label="QR",
+        label="VietQR",
+        emoji="💳",
         style=discord.ButtonStyle.secondary,
         custom_id="store_panel:btn_general_qr",
         row=1,
@@ -781,7 +939,7 @@ class ProductPanelMainView(ui.View):
             )
         except Exception:
             embed = discord.Embed(
-                title="VietQR",
+                title=ornamental_title("VIETQR THANH TOÁN"),
                 description=f"`{settings['bank_code']}` · `{settings['account_no']}` · `{settings['account_name']}`\n```{note}```",
                 color=COLOR_DARK,
             )
@@ -793,73 +951,83 @@ class ProductPanelMainView(ui.View):
             embed.set_image(url=fallback_url)
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @ui.button(
-        label="Bảo hành",
-        style=discord.ButtonStyle.secondary,
-        custom_id="store_panel:btn_warranty_policy",
-        row=1,
-    )
-    async def view_warranty(self, interaction: discord.Interaction, button: ui.Button):
+
+class ProductPanelLegacyView(ui.View):
+    """Persistent compatibility view giữ handler cho 2 nút cũ (Bảo hành / Làm mới) trên các bảng đã đăng trước đó."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @ui.button(label="Bảo hành", style=discord.ButtonStyle.secondary, custom_id="store_panel:btn_warranty_policy", row=0)
+    async def legacy_view_warranty(self, interaction: discord.Interaction, button: ui.Button):
         try:
             from bot import build_warranty_embed
             embed = build_warranty_embed(interaction.guild)
         except Exception:
-            embed = discord.Embed(title="Bảo hành", description="Bảo hành 1 đổi 1 qua ticket.", color=COLOR_DARK)
+            embed = discord.Embed(
+                title=ornamental_title("CHÍNH SÁCH BẢO HÀNH"),
+                description="• Bảo hành 1 đổi 1 qua Ticket.\n• Gõ **`/baohanh`** để tra cứu và yêu cầu bảo hành nhanh!",
+                color=COLOR_DARK,
+            )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @ui.button(
-        label="Làm mới",
-        style=discord.ButtonStyle.secondary,
-        custom_id="store_panel:btn_refresh_panel",
-        row=1,
-    )
-    async def refresh_panel(self, interaction: discord.Interaction, button: ui.Button):
-        embed = build_store_panel_embed(interaction.guild, category_filter=self.category_filter)
-        new_view = ProductPanelMainView(category_filter=self.category_filter, guild=interaction.guild)
+    @ui.button(label="Làm mới", style=discord.ButtonStyle.secondary, custom_id="store_panel:btn_refresh_panel", row=0)
+    async def legacy_refresh_panel(self, interaction: discord.Interaction, button: ui.Button):
+        embed = build_store_panel_embed(interaction.guild)
+        new_view = ProductPanelMainView(guild=interaction.guild)
         await interaction.response.edit_message(embed=embed, view=new_view)
 
 
 class ProductActionView(ui.View):
-    """Nút hành động sản phẩm lowkey: Mua ngay & VietQR."""
+    """Nút hành động trong chi tiết sản phẩm: Mua Ngay (Success), VietQR (Primary), Bảo Hành (Secondary)."""
     def __init__(self, product_id: str, guild: Optional[discord.Guild] = None):
         super().__init__(timeout=300)
         self.product_id = product_id
         try:
             from bot import load_menus_ui_config, parse_discord_emoji
             spb = load_menus_ui_config().get("store_panel_buttons", {})
-            for k, btn_obj in (("buy_now", self.buy_now_btn), ("qr_now", self.qr_now_btn)):
+            btn_defaults = {
+                "buy_now": (self.buy_now_btn, "Mua Ngay", "🛒"),
+                "qr_now": (self.qr_now_btn, "VietQR", "💳"),
+                "warranty": (self.warranty_detail_btn, "Bảo Hành", "🛡️"),
+            }
+            for k, (btn_obj, def_lbl, def_emj) in btn_defaults.items():
                 bc = spb.get(k)
                 if isinstance(bc, dict):
                     lbl = str(bc.get("label") or "").strip()
-                    if lbl:
-                        btn_obj.label = lbl[:80]
+                    btn_obj.label = (lbl or def_lbl)[:80]
                     raw_em = str(bc.get("emoji") or "").strip()
-                    btn_obj.emoji = parse_discord_emoji(raw_em, guild) if raw_em else None
+                    if raw_em:
+                        parsed = parse_discord_emoji(raw_em, guild)
+                        btn_obj.emoji = parsed if parsed else def_emj
+                    else:
+                        btn_obj.emoji = def_emj
         except Exception:
             pass
 
     @ui.button(
-        label="Mua ngay",
-        style=discord.ButtonStyle.secondary,
+        label="Mua Ngay",
+        emoji="🛒",
+        style=discord.ButtonStyle.success,
     )
     async def buy_now_btn(self, interaction: discord.Interaction, button: ui.Button):
-        product = get_product_by_id(self.product_id)
+        product = get_product_by_id(self.product_id, guild_id=interaction.guild_id)
         if not product:
-            return await interaction.response.send_message("Sản phẩm không tồn tại.", ephemeral=True)
+            return await interaction.response.send_message("❌ Sản phẩm không tồn tại.", ephemeral=True)
 
         await interaction.response.defer(ephemeral=True)
         ticket_ch = await create_private_purchase_ticket(interaction, product)
         if ticket_ch:
-            await interaction.followup.send(f"Đã tạo: {ticket_ch.mention}", ephemeral=True)
+            await interaction.followup.send(f"✅ Đã tạo phòng Ticket mua hàng: {ticket_ch.mention}", ephemeral=True)
         else:
-            await interaction.followup.send("Không thể tạo ticket.", ephemeral=True)
+            await interaction.followup.send("⚠️ Không thể tạo ticket lúc này.", ephemeral=True)
 
     @ui.button(
         label="VietQR",
-        style=discord.ButtonStyle.secondary,
+        emoji="💳",
+        style=discord.ButtonStyle.primary,
     )
     async def qr_now_btn(self, interaction: discord.Interaction, button: ui.Button):
-        product = get_product_by_id(self.product_id)
+        product = get_product_by_id(self.product_id, guild_id=interaction.guild_id)
         if not product:
             return await interaction.response.send_message("❌ Sản phẩm không tồn tại.", ephemeral=True)
 
@@ -884,12 +1052,12 @@ class ProductActionView(ui.View):
             )
         except Exception:
             embed = discord.Embed(
-                title=f"💳 QUÉT MÃ VIETQR MUA: {product['name']}",
+                title=ornamental_title(f"VIETQR: {product['name']}"),
                 description=(
                     f"```text\nNgân hàng   : {settings['bank_code']}\nSố TK       : {settings['account_no']}\n"
                     f"Chủ TK      : {settings['account_name']}\nSố tiền     : {amount:,} VNĐ\nNội dung CK : {add_info}\n```"
                 ),
-                color=COLOR_CYAN,
+                color=COLOR_DARK,
             )
         if img_bytes:
             file_obj = discord.File(io.BytesIO(img_bytes), filename="vietqr_pay.png")
@@ -898,6 +1066,34 @@ class ProductActionView(ui.View):
         else:
             embed.set_image(url=fallback_url)
             await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @ui.button(
+        label="Bảo Hành",
+        emoji="🛡️",
+        style=discord.ButtonStyle.secondary,
+    )
+    async def warranty_detail_btn(self, interaction: discord.Interaction, button: ui.Button):
+        product = get_product_by_id(self.product_id, guild_id=interaction.guild_id)
+        try:
+            from bot import build_warranty_embed
+            embed = build_warranty_embed(interaction.guild)
+        except Exception:
+            embed = discord.Embed(
+                title=ornamental_title("CHÍNH SÁCH BẢO HÀNH"),
+                description="• Bảo hành 1 đổi 1 qua Ticket.\n• Dùng lệnh **`/baohanh`** để tra cứu và yêu cầu bảo hành!",
+                color=COLOR_DARK,
+            )
+        if product:
+            w_info = product.get("warranty") or (
+                f"Bảo hành 1 đổi 1 trong {product['warranty_days']} ngày" if int(product.get("warranty_days") or 0) > 0 else "Bảo hành theo quy định chung"
+            )
+            embed.insert_field_at(
+                0,
+                name=f"📦 Gói đang xem: {product['name'][:200]}",
+                value=f"{fmt_kv('🛡️', 'Chính sách gói', w_info)}",
+                inline=False,
+            )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 class TicketDetailView(ui.View):
@@ -993,18 +1189,28 @@ class TicketDetailView(ui.View):
         await interaction.channel.send(f"✨ Quản trị viên {interaction.user.mention} đã tiếp nhận đơn hàng. Đang chuẩn bị gửi thông tin cho bạn!")
 
     @ui.button(
-        label="⏹️ Đóng Giao Dịch",
+        label="Đóng Ticket",
+        emoji="🔒",
         style=discord.ButtonStyle.danger,
         custom_id="ticket_detail:close",
         row=0,
     )
     async def close_btn(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.send_message("⏳ **Đang hoàn tất và đóng phòng giao dịch sau 5 giây...**")
-        await asyncio.sleep(5)
-        try:
-            await interaction.channel.delete(reason=f"Đóng ticket bởi {interaction.user}")
-        except Exception:
-            pass
+        from cogs.security_ticket_secret import execute_ticket_close_workflow, _closing_ticket_channels
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel):
+            return await interaction.response.send_message("❌ Kênh không hợp lệ.", ephemeral=True)
+        if channel.id in _closing_ticket_channels:
+            return await interaction.response.send_message(
+                "⏳ Ticket này đang được xuất HTML Transcript & đóng...", ephemeral=True
+            )
+        await interaction.response.send_message("⏳ **Đang lưu HTML Transcript & đóng phòng giao dịch sau 5 giây...**")
+        await execute_ticket_close_workflow(
+            channel=channel,
+            closed_by=interaction.user,
+            reason="Đóng qua nút Đóng Ticket (Store Panel)",
+            bot=interaction.client,
+        )
 
 
 class GeneralTicketModal(ui.Modal, title="❓ Mở Ticket Hỏi Đáp / Bảo Hành"):
@@ -1111,7 +1317,7 @@ class AddProductModal(ui.Modal, title="➕ Thêm Sản Phẩm Mới Vào Bảng"
             "image_url": img_url,
         }
 
-        products = load_products()
+        products = load_products(guild_id=interaction.guild_id)
         # Nếu ID đã tồn tại thì ghi đè, ngược lại thêm mới
         replaced = False
         for i, item in enumerate(products):
@@ -1122,10 +1328,10 @@ class AddProductModal(ui.Modal, title="➕ Thêm Sản Phẩm Mới Vào Bảng"
         if not replaced:
             products.append(new_item)
 
-        save_products(products)
+        save_products(products, guild_id=interaction.guild_id)
         await interaction.response.send_message(
             f"✅ **Đã {'cập nhật' if replaced else 'thêm'} thành công sản phẩm:** **{new_item['name']}** (Mã: `{p_id}`)!\n"
-            f"💡 Gõ `>storepanel` hoặc bấm `[🔄 Làm Mới Bảng]` để bảng bán hàng tự động nạp món mới.",
+            f"💡 Gõ `>storepanel` (hoặc mở Web Menu) để xem danh mục mới cập nhật.",
             ephemeral=True,
         )
 
@@ -1159,20 +1365,21 @@ class ProductPanelCog(commands.Cog, name="StoreProductPanel"):
     async def group_sanpham(self, ctx: commands.Context):
         """Lệnh quản lý kho sản phẩm bán hàng."""
         embed = discord.Embed(
-            title="🛍️ HỆ THỐNG QUẢN LÝ BẢNG BÁN SẢN PHẨM",
+            title=ornamental_title("QUẢN LÝ GIAN HÀNG SẢN PHẨM"),
             description=(
-                "**Các lệnh dành cho Chủ Shop:**\n\n"
+                f"{fmt_callout('Danh sách lệnh quản trị gian hàng & đồng bộ Web Menu.', 'Mọi thay đổi đều đồng bộ tức thì với SQLite & Web Menu.')}\n\n"
                 "• `>storepanel` (hoặc `>taobang`): **Tạo Bảng Bán Hàng tương tác** ngay trong kênh này!\n"
                 "• `>sanpham list`: Xem toàn bộ danh sách sản phẩm & ID.\n"
-                "• `>sanpham add`: Mở Modal trên Discord để thêm sản phẩm mới siêu nhanh.\n"
+                "• `>sanpham add`: Mở Modal trên Discord để thêm sản phẩm mới.\n"
                 "• `>sanpham del <id>`: Xóa một sản phẩm khỏi danh mục.\n"
                 "• `>sanpham setimg <id> <link_ảnh>`: Đổi ảnh đại diện / GIF cho sản phẩm.\n"
                 "• `>sanpham setprice <id> <giá>`: Cập nhật giá sản phẩm.\n"
-                "• `>sanpham reset`: Khôi phục lại 10 sản phẩm mẫu ban đầu.\n\n"
-                "🛡️ *Khi dùng Bảng Bán Hàng, Bot sẽ tự động trả lời khách & mở Ticket, bạn không lo bị Discord quét cấm chat nữa!*"
+                "• `>sanpham setstock <id> <trạng_thái>`: Đổi trạng thái kho.\n"
+                "• `>sanpham reset`: Khôi phục lại 10 sản phẩm mẫu ban đầu."
             ),
-            color=COLOR_CYAN,
+            color=COLOR_DARK,
         )
+        embed.set_footer(text=f"{ctx.guild.name} - Uy Tín Tạo Nên Thương Hiệu")
         await ctx.reply(embed=embed)
 
     @group_sanpham.command(name="panel")
@@ -1185,27 +1392,28 @@ class ProductPanelCog(commands.Cog, name="StoreProductPanel"):
     @commands.has_permissions(manage_messages=True)
     async def sp_list(self, ctx: commands.Context):
         """Xem danh sách toàn bộ sản phẩm hiện tại."""
-        products = load_products()
+        products = load_products(guild_id=ctx.guild.id if ctx.guild else None)
         if not products:
-            return await ctx.reply("⚠️ Hiện chưa có sản phẩm nào trong file catalog! Gõ `>sanpham reset` để tạo mẫu.")
+            return await ctx.reply("⚠️ Hiện chưa có sản phẩm nào trong catalog! Gõ `>sanpham reset` để tạo mẫu.")
 
         embed = discord.Embed(
-            title=f"📋 DANH SÁCH SẢN PHẨM HIỆN CÓ ({len(products)} món)",
-            color=COLOR_GOLD,
+            title=ornamental_title(f"DANH SÁCH SẢN PHẨM ({len(products)} MÓN)"),
+            color=COLOR_DARK,
         )
-        for idx, p in enumerate(products, 1):
+        for idx, p in enumerate(products[:25], 1):
             p_img = " [Có Ảnh]" if p.get("image_url") else ""
             embed.add_field(
-                name=f"{idx}. {p['name']}",
+                name=f"{idx}. {p['name']}"[:256],
                 value=(
-                    f"┃ 🔑 **ID:** `{p['id']}`\n"
-                    f"┃ 💵 **Giá:** `{p.get('price_display', str(p.get('price', 0)) + 'đ')}`\n"
-                    f"┃ 📁 **Danh mục:** `{p.get('category', 'Khác')}`{p_img}\n"
-                    f"┃ 📦 **Kho:** `{p.get('stock', 'Có sẵn')}`"
+                    f"{fmt_kv('🔑', 'ID', p['id'])}\n"
+                    f"{fmt_kv('💵', 'Giá', p.get('price_display') or fmt_vnd(p.get('price', 0)))}\n"
+                    f"{fmt_kv('📁', 'Danh mục', p.get('category', 'Khác'))}{p_img}\n"
+                    f"{fmt_kv('📦', 'Kho', p.get('stock', 'Còn hàng'))}"
                 ),
                 inline=True,
             )
-        embed.set_footer(text="Dùng >sanpham del <id> để xóa | >sanpham setimg <id> <link> để gắn ảnh")
+        extra_note = f" • Còn +{len(products) - 25} món trên Web Menu/Dashboard" if len(products) > 25 else ""
+        embed.set_footer(text=f"Dùng >sanpham del <id> | >sanpham setimg <id> <link>{extra_note}")
         await ctx.reply(embed=embed)
 
     @group_sanpham.command(name="add")
@@ -1224,20 +1432,22 @@ class ProductPanelCog(commands.Cog, name="StoreProductPanel"):
     @commands.has_permissions(manage_messages=True)
     async def sp_del(self, ctx: commands.Context, product_id: str):
         """Xóa sản phẩm theo ID."""
-        products = load_products()
+        gid = ctx.guild.id if ctx.guild else None
+        products = load_products(guild_id=gid)
         clean_id = product_id.strip().lower()
         new_list = [p for p in products if p.get("id", "").strip().lower() != clean_id]
         if len(new_list) == len(products):
             return await ctx.reply(f"❌ Không tìm thấy sản phẩm nào có ID là `{clean_id}`.")
 
-        save_products(new_list)
+        save_products(new_list, guild_id=gid)
         await ctx.reply(f"✅ Đã xóa thành công sản phẩm `{clean_id}` khỏi danh mục Store!")
 
     @group_sanpham.command(name="setimg")
     @commands.has_permissions(manage_messages=True)
     async def sp_setimg(self, ctx: commands.Context, product_id: str, image_url: str):
         """Gán link ảnh trực tiếp (Direct Link Postimg / Imgur) cho sản phẩm."""
-        products = load_products()
+        gid = ctx.guild.id if ctx.guild else None
+        products = load_products(guild_id=gid)
         clean_id = product_id.strip().lower()
         clean_url = image_url.strip().strip("<>\"'")
 
@@ -1251,57 +1461,61 @@ class ProductPanelCog(commands.Cog, name="StoreProductPanel"):
         if not found:
             return await ctx.reply(f"❌ Không tìm thấy sản phẩm có ID `{clean_id}`.")
 
-        save_products(products)
+        save_products(products, guild_id=gid)
         embed = discord.Embed(
-            title="🖼️ ĐÃ CẬP NHẬT ẢNH SẢN PHẨM THÀNH CÔNG",
-            description=f"┃ 🔑 **ID:** `{clean_id}`\n┃ 🔗 **Link ảnh:** `{clean_url}`",
+            title=ornamental_title("ĐÃ CẬP NHẬT ẢNH SẢN PHẨM"),
+            description=f"{fmt_kv('🔑', 'ID', clean_id)}\n{fmt_kv('🔗', 'Link ảnh', clean_url)}",
             color=COLOR_SUCCESS,
         )
-        embed.set_image(url=clean_url)
+        if clean_url.startswith("http"):
+            embed.set_image(url=clean_url)
         await ctx.reply(embed=embed)
 
     @group_sanpham.command(name="setprice")
     @commands.has_permissions(manage_messages=True)
     async def sp_setprice(self, ctx: commands.Context, product_id: str, new_price: str):
         """Cập nhật giá bán cho sản phẩm."""
-        products = load_products()
+        gid = ctx.guild.id if ctx.guild else None
+        products = load_products(guild_id=gid)
         clean_id = product_id.strip().lower()
         try:
             price_val = int(re.sub(r"[^\d]", "", new_price))
         except ValueError:
-            return await ctx.reply("❌ Giá tiền phải là số nguyên (VD: 50000, 120k...)")
+            return await ctx.reply("❌ Giá tiền phải là số nguyên (VD: 50000, 120000...)")
 
         found = False
         for p in products:
             if p.get("id", "").strip().lower() == clean_id:
                 p["price"] = price_val
-                p["price_display"] = f"{price_val:,}đ"
+                p["price_display"] = fmt_vnd(price_val)
                 found = True
                 break
 
         if not found:
             return await ctx.reply(f"❌ Không tìm thấy sản phẩm có ID `{clean_id}`.")
 
-        save_products(products)
-        await ctx.reply(f"✅ Đã đổi giá sản phẩm `{clean_id}` thành **{price_val:,} VNĐ**!")
+        save_products(products, guild_id=gid)
+        await ctx.reply(f"✅ Đã đổi giá sản phẩm `{clean_id}` thành **{fmt_vnd(price_val)}**!")
 
     @group_sanpham.command(name="setstock")
     @commands.has_permissions(manage_messages=True)
     async def sp_setstock(self, ctx: commands.Context, product_id: str, *, stock_text: str):
         """Cập nhật trạng thái kho cho sản phẩm (VD: >sanpham setstock nitro_basic Còn 5 cái)."""
-        products = load_products()
+        gid = ctx.guild.id if ctx.guild else None
+        products = load_products(guild_id=gid)
         clean_id = product_id.strip().lower()
         found = False
         for p in products:
             if p.get("id", "").strip().lower() == clean_id:
                 p["stock"] = stock_text.strip()
+                p["stock_status"] = stock_text.strip()
                 found = True
                 break
 
         if not found:
             return await ctx.reply(f"❌ Không tìm thấy sản phẩm có ID `{clean_id}`.")
 
-        save_products(products)
+        save_products(products, guild_id=gid)
         await ctx.reply(f"✅ Đã đổi trạng thái kho của `{clean_id}` thành: **{stock_text.strip()}**!")
 
     @group_sanpham.command(name="setbanner")
@@ -1314,11 +1528,12 @@ class ProductPanelCog(commands.Cog, name="StoreProductPanel"):
         save_panel_config(cfg)
 
         embed = discord.Embed(
-            title="🖼️ ĐÃ ĐỔI BANNER BẢNG BÁN HÀNG THÀNH CÔNG",
-            description=f"🔗 **Link ảnh:** `{clean_url}`\n👉 *Bấm nút [🔄 Làm Mới Bảng] trên bảng để xem thay đổi!*",
+            title=ornamental_title("ĐÃ ĐỔI BANNER GIAN HÀNG"),
+            description=f"{fmt_kv('🔗', 'Link ảnh', clean_url)}\n> *Gõ `>storepanel` để đăng bảng mới với Banner vừa cập nhật.*",
             color=COLOR_SUCCESS,
         )
-        embed.set_image(url=clean_url)
+        if clean_url.startswith("http"):
+            embed.set_image(url=clean_url)
         await ctx.reply(embed=embed)
 
     @group_sanpham.command(name="settitle")
@@ -1328,7 +1543,7 @@ class ProductPanelCog(commands.Cog, name="StoreProductPanel"):
         cfg = load_panel_config()
         cfg["title"] = new_title.strip()
         save_panel_config(cfg)
-        await ctx.reply(f"✅ Đã đổi tiêu đề bảng thành: **{new_title.strip()}**\n👉 *Bấm [🔄 Làm Mới Bảng] trên bảng để áp dụng!*")
+        await ctx.reply(f"✅ Đã đổi tiêu đề bảng thành: **{new_title.strip()}**\n💡 *Gõ `>storepanel` để áp dụng!*")
 
     @group_sanpham.command(name="setdesc")
     @commands.has_permissions(manage_messages=True)
@@ -1337,14 +1552,15 @@ class ProductPanelCog(commands.Cog, name="StoreProductPanel"):
         cfg = load_panel_config()
         cfg["description"] = new_desc.strip()
         save_panel_config(cfg)
-        await ctx.reply("✅ Đã cập nhật mô tả của Bảng Bán Hàng!\n👉 *Bấm [🔄 Làm Mới Bảng] trên bảng để áp dụng!*")
+        await ctx.reply("✅ Đã cập nhật mô tả của Bảng Bán Hàng!\n💡 *Gõ `>storepanel` để áp dụng!*")
 
     @group_sanpham.command(name="reset")
     @commands.has_permissions(manage_messages=True)
     async def sp_reset(self, ctx: commands.Context):
         """Khôi phục lại danh mục 10 sản phẩm mẫu ban đầu."""
+        gid = ctx.guild.id if ctx.guild else None
         default_items = get_default_catalog()
-        save_products(default_items)
+        save_products(default_items, guild_id=gid)
         await ctx.reply(f"✅ Đã khôi phục danh mục thành công với **{len(default_items)} sản phẩm mẫu**!")
 
     # Slash Commands
@@ -1367,6 +1583,7 @@ async def setup(bot: commands.Bot):
     ensure_products_file()
     # Đăng ký Persistent Views để các nút bấm hoạt động mãi mãi sau khi reload
     bot.add_view(ProductPanelMainView())
+    bot.add_view(ProductPanelLegacyView())
     bot.add_view(TicketDetailView())
     await bot.add_cog(ProductPanelCog(bot))
     print("📦 [EXTENSION] Đã tải Module: cogs.product_panel (Bảng Bán Sản Phẩm Tự Động)")

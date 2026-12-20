@@ -1,87 +1,83 @@
 {
   "ticket_inside": {
     "welcome_ping": "{user}",
-    "status_waiting_emoji": "",
-    "status_waiting_text": "Chờ nhận",
-    "status_claimed_emoji": "",
-    "status_claimed_text": "{staff}",
-    "claim_reply": "{staff} đã nhận.",
-    "welcome_hint": "",
-    "footer": "",
-    "color": "#1E1F22",
+    "status_waiting_emoji": "⏳",
+    "status_waiting_text": "Đang chờ nhân viên tiếp nhận",
+    "status_claimed_emoji": "✅",
+    "status_claimed_text": "Đã tiếp nhận bởi {staff}",
+    "claim_reply": "✅ Nhân viên {staff} đã tiếp nhận Ticket này và sẽ hỗ trợ bạn ngay!",
+    "welcome_hint": "> *Dùng menu **Tiện ích Ticket** bên dưới để lên bill, đổi tên, gửi acc hoặc xem chính sách bảo hành (`/baohanh`).*",
+    "footer": "{guild} - Uy Tín Tạo Nên Thương Hiệu",
+    "color": "#2B2D31",
     "buttons": {
       "claim": {
-        "emoji": "",
-        "label": "Nhận"
-      },
-      "create_bill": {
-        "emoji": "",
-        "label": "Bill"
-      },
-      "done": {
-        "emoji": "",
-        "label": "Done"
-      },
-      "rename": {
-        "emoji": "",
-        "label": "Đổi tên"
+        "emoji": "✅",
+        "label": "Nhận Ticket"
       },
       "qr": {
-        "emoji": "",
-        "label": "QR"
-      },
-      "send_acc": {
-        "emoji": "",
-        "label": "Gửi Acc"
-      },
-      "security": {
-        "emoji": "",
-        "label": "Bảo mật"
-      },
-      "close_req": {
-        "emoji": "",
-        "label": "YC Đóng"
+        "emoji": "💳",
+        "label": "Thanh Toán / QR"
       },
       "close": {
-        "emoji": "",
-        "label": "Đóng"
+        "emoji": "🔒",
+        "label": "Đóng Ticket"
+      },
+      "create_bill": {
+        "emoji": "📦",
+        "label": "Lên Đơn Bill"
+      },
+      "done": {
+        "emoji": "✅",
+        "label": "Done Đơn"
+      },
+      "rename": {
+        "emoji": "✏️",
+        "label": "Đổi Tên Kênh"
+      },
+      "send_acc": {
+        "emoji": "📥",
+        "label": "Gửi Thông Tin Acc"
+      },
+      "security": {
+        "emoji": "🛡️",
+        "label": "Chính Sách & Bảo Hành"
+      },
+      "close_req": {
+        "emoji": "📩",
+        "label": "Gửi Yêu Cầu Đóng"
       }
     }
   },
   "warranty": {
-    "emoji": "",
-    "title": "Bảo hành",
-    "color": "#1E1F22",
-    "description": "• Không đổi pass/mail acc dùng chung\n• Không share cookie/token\n• Lỗi nhắn ticket đổi 1-1"
+    "emoji": "🛡️",
+    "title": "✦•┈๑⋅⋯ CHÍNH SÁCH BẢO HÀNH & BẢO MẬT ⋯⋅๑┈·✦",
+    "color": "#2B2D31",
+    "description": "**`୧` ⋅ Cam kết bảo hành 1 đổi 1 minh bạch & nhanh chóng!**\n> * __**Vui lòng tuân thủ quy định sử dụng để giữ trọn quyền lợi bảo hành.**__\n\n• 🔒 Không tự ý đổi mật khẩu / email đối với tài khoản dùng chung hoặc tài khoản thuê.\n• 🚫 Không chia sẻ Cookie / Token hoặc đăng nhập vượt quá số thiết bị quy định.\n• 🛡️ Gặp sự cố? Gõ lệnh **`/baohanh`** để tra cứu mã bảo hành & gửi yêu cầu đổi mới 1-1 ngay trong Ticket!"
   },
   "store_panel_buttons": {
-    "select_placeholder": "Chọn sản phẩm...",
+    "select_placeholder": "🛍️ Chọn sản phẩm để xem chi tiết & đặt hàng...",
     "buy_ticket": {
-      "emoji": "",
-      "label": "Mua"
+      "emoji": "🛒",
+      "label": "Mua Ngay"
     },
     "ask_ticket": {
-      "emoji": "",
-      "label": "Hỏi / BH"
+      "emoji": "❓",
+      "label": "Hỗ Trợ / Bảo Hành"
     },
     "qr": {
-      "emoji": "",
-      "label": "QR"
+      "emoji": "💳",
+      "label": "VietQR"
     },
     "warranty": {
-      "emoji": "",
-      "label": "Bảo hành"
-    },
-    "refresh": {
-      "emoji": "",
-      "label": "Làm mới"
+      "emoji": "🛡️",
+      "label": "Bảo Hành"
     },
     "buy_now": {
-      "emoji": "",
-      "label": "Mua ngay"
+      "emoji": "🛒",
+      "label": "Mua Ngay"
     },
     "qr_now": {
-      "emoji": "",
+      "emoji": "💳",
       "label": "VietQR"
     }
   }

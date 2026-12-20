@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1e1f22">
+  <meta name="description" content="Web Menu dịch vụ chính hãng — Uy Tín Tạo Nên Thương Hiệu. Xem bảng giá mới nhất, tình trạng kho, bảo hành 1-1 và mở Ticket đặt hàng nhanh qua Discord.">
+  <title>Web Menu · MK Shop</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/menu.css">
+</head>
+<body>
+  <!-- Sticky Topbar -->
+  <header class="topbar" role="banner">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/" id="brandHomeLink" aria-label="Trang chủ Web Menu">
+        <span class="brand-emblem" aria-hidden="true">✦</span>
+        <span class="brand-copy">
+          <span class="brand-name-row">
+            <strong id="brandName">MK Shop</strong>
+            <span class="brand-spark" aria-hidden="true">✦</span>
+          </span>
+          <span class="brand-sub" id="brandSub">Uy Tín Tạo Nên Thương Hiệu</span>
+        </span>
+      </a>
+
+      <div class="branch-wrap hidden" id="branchWrap">
+        <label class="sr-only" for="branchSelect">Chọn cơ sở</label>
+        <select id="branchSelect" class="branch-select" aria-label="Chọn cơ sở"></select>
+      </div>
+
+      <div class="search-wrap" role="search">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="7.5"></circle>
+          <path d="M20 20l-3.8-3.8"></path>
+        </svg>
+        <input
+          id="searchInput"
+          class="search-input"
+          type="search"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Tìm nhanh dịch vụ, Nitro, Netflix, AI..."
+          aria-label="Tìm kiếm dịch vụ"
+        >
+        <button id="searchClear" class="search-clear hidden" type="button" aria-label="Xóa tìm kiếm">✕</button>
+        <kbd class="search-kbd" aria-hidden="true">/</kbd>
+      </div>
+
+      <a id="headerCta" class="btn btn-brand topbar-cta" href="#order-guide" target="_blank" rel="noopener noreferrer">
+        <svg class="btn-ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="currentColor" d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/>
+        </svg>
+        <span class="cta-label">Vào Discord Đặt Hàng</span>
+      </a>
+    </div>
+  </header>
+
+  <main class="container main-content" id="mainContent">
+    <!-- Hero Summary Strip -->
+    <section class="hero-strip" aria-labelledby="heroTitle">
+      <div class="hero-copy">
+        <div class="ornament-eyebrow" aria-hidden="true">✦•┈๑⋅⋯ MENU DỊCH VỤ CHÍNH HÃNG ⋯⋅๑┈·✦</div>
+        <h1 class="hero-title" id="heroTitle">Bảng giá &amp; Kho dịch vụ trực tuyến</h1>
+        <p class="hero-desc" id="heroDesc">Giá niêm yết minh bạch, cập nhật kho tức thời, bảo hành 1-1 rõ ràng và xử lý nhanh qua Ticket Discord.</p>
+        <div class="hero-guide-row">
+          <span class="guide-pill" id="ticketHintPill">
+            <span class="guide-dot" aria-hidden="true"></span>
+            <span>Mở Ticket trong Discord để đặt hàng nhanh</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="hero-stats" aria-label="Thống kê kho hàng">
+        <div class="stat-tile">
+          <span class="stat-label">Tổng sản phẩm</span>
+          <strong class="stat-val mono" id="statTotal">—</strong>
+        </div>
+        <div class="stat-tile">
+          <span class="stat-label">Đang còn hàng</span>
+          <strong class="stat-val mono stat-green" id="statInStock">—</strong>
+        </div>
+        <div class="stat-tile">
+          <span class="stat-label">Bảo hành rõ ràng</span>
+          <strong class="stat-val mono stat-gold" id="statWarranty">1-1</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- Filter & Sort Toolbar -->
+    <section class="toolbar" aria-label="Bộ lọc danh mục và sắp xếp">
+      <div class="cat-pills" id="categoryPills" role="tablist" aria-label="Danh mục sản phẩm">
+        <button class="cat-pill active" type="button" data-cat="all" role="tab" aria-selected="true">Tất cả</button>
+      </div>
+
+      <div class="toolbar-controls">
+        <label class="stock-toggle" for="inStockOnly">
+          <input id="inStockOnly" type="checkbox">
+          <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+          <span class="toggle-text">Chỉ hiện Còn hàng</span>
+        </label>
+
+        <div class="sort-wrap">
+          <label class="sr-only" for="sortSelect">Sắp xếp sản phẩm</label>
+          <select id="sortSelect" class="sort-select" aria-label="Sắp xếp sản phẩm">
+            <option value="default">Sắp xếp: Mặc định</option>
+            <option value="price_asc">Giá thấp → cao</option>
+            <option value="price_desc">Giá cao → thấp</option>
+            <option value="name_asc">Tên A → Z</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- Active Result Meta -->
+    <div class="results-meta">
+      <span id="resultsCount" class="results-count">Đang tải danh mục...</span>
+      <button id="resetFiltersBtn" class="btn-link hidden" type="button">Đặt lại bộ lọc</button>
+    </div>
+
+    <!-- Product Grid -->
+    <section id="productGrid" class="product-grid" aria-live="polite"></section>
+
+    <!-- Empty State -->
+    <section id="emptyState" class="state-box hidden" aria-live="polite">
+      <div class="state-icon" aria-hidden="true">✦</div>
+      <h2 class="state-title" id="emptyTitle">Không tìm thấy dịch vụ phù hợp</h2>
+      <p class="state-desc" id="emptyDesc">Thử đổi từ khóa tìm kiếm, tắt lọc tồn kho hoặc chọn lại danh mục "Tất cả".</p>
+      <button id="emptyResetBtn" class="btn btn-secondary" type="button">Xóa bộ lọc</button>
+    </section>
+
+    <!-- Error State -->
+    <section id="errorState" class="state-box hidden" aria-live="assertive">
+      <div class="state-icon state-icon-err" aria-hidden="true">!</div>
+      <h2 class="state-title">Không thể tải danh mục sản phẩm</h2>
+      <p class="state-desc" id="errorDesc">Kết nối máy chủ tạm thời gián đoạn. Vui lòng thử lại.</p>
+      <button id="retryBtn" class="btn btn-brand" type="button">Thử lại</button>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer" role="contentinfo">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="footer-ornament" aria-hidden="true">✦</span>
+        <span id="footerBrand">MK Shop</span>
+        <span class="footer-sep">·</span>
+        <span id="footerTagline">Uy Tín Tạo Nên Thương Hiệu</span>
+        <span class="footer-ornament" aria-hidden="true">✦</span>
+      </div>
+      <div class="footer-links">
+        <span class="live-badge"><span class="live-dot" aria-hidden="true"></span>Live Catalog</span>
+        <a class="footer-admin" href="/dash">Quản trị</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Product Detail & Order Modal -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="presentation">
+    <div
+      id="productModal"
+      class="modal-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modalTitle"
+    >
+      <div class="modal-head">
+        <div class="modal-head-meta" id="modalMetaBadges"></div>
+        <button id="modalCloseBtn" class="modal-close" type="button" aria-label="Đóng cửa sổ">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="modalMediaWrap" class="modal-media hidden"></div>
+
+        <div class="modal-title-row">
+          <h2 id="modalTitle" class="modal-title"></h2>
+          <div class="modal-price-block">
+            <div id="modalPrice" class="modal-price mono"></div>
+            <div id="modalPriceSub" class="modal-price-sub mono hidden"></div>
+          </div>
+        </div>
+
+        <p id="modalDesc" class="modal-desc"></p>
+
+        <div class="modal-specs" id="modalSpecs"></div>
+
+        <div class="order-guide" id="order-guide">
+          <div class="order-guide-title">
+            <span>🎫 Cách đặt hàng &amp; Mở Ticket</span>
+          </div>
+          <ol class="order-steps">
+            <li>Bấm <strong>Copy mẫu đặt Ticket</strong> bên dưới để sao chép thông tin sản phẩm.</li>
+            <li>Bấm <strong>Vào Discord Mở Ticket</strong> và chọn nút <em>Mua Hàng</em> tại kênh đặt đơn.</li>
+            <li>Dán mẫu vào phòng Ticket — Staff hỗ trợ kích hoạt, thanh toán VietQR &amp; cấp mã bảo hành 1-1.</li>
+          </ol>
+
+          <div class="template-box">
+            <div class="template-head">
+              <span>Mẫu tin nhắn mở Ticket</span>
+              <button id="copyInlineBtn" class="btn-inline-copy" type="button">Copy nhanh</button>
+            </div>
+            <pre id="modalTemplate" class="template-pre mono"></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="modalCopyBtn" class="btn btn-secondary" type="button">📋 Copy mẫu đặt Ticket</button>
+        <a id="modalDiscordBtn" class="btn btn-brand" href="#" target="_blank" rel="noopener noreferrer">
+          Vào Discord Mở Ticket →
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/assets/menu.js" defer></script>
+</body>
+</html>

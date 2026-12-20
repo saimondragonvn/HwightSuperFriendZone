@@ -112,14 +112,41 @@ ENV_ACCOUNT_NAME = os.getenv("ACCOUNT_NAME", "CHU CUA HANG")
 # Múi giờ Việt Nam (UTC+7)
 VN_TZ = timezone(timedelta(hours=7))
 
-# Màu sắc chủ đạo chuẩn Lowkey Minimal Discord
-COLOR_STORE = 0x1E1F22      # Đen lowkey tiệp nền Discord
+# Màu sắc chủ đạo chuẩn mkbot 08.11.26 (Seamless Dark Discord)
+COLOR_STORE = 0x2B2D31      # Seamless Dark Card (#2B2D31)
 COLOR_CYAN = 0x2B2D31       # Xám than tối giản
-COLOR_GOLD = 0xD4A359       # Vàng trầm nhẹ
-COLOR_SUCCESS = 0x23A559    # Xanh lá trầm xác nhận
-COLOR_DANGER = 0xDA373C     # Đỏ trầm cảnh báo
-COLOR_PRIMARY = 0x5865F2    # Blurple nhẹ
+COLOR_GOLD = 0xFEE75C       # Vàng cảnh báo chuẩn Discord
+COLOR_SUCCESS = 0x57F287    # Xanh lá xác nhận chuẩn mkbot
+COLOR_DANGER = 0xED4245     # Đỏ cảnh báo chuẩn mkbot
+COLOR_PRIMARY = 0x5865F2    # Blurple CTA chuẩn Discord
 COLOR_PINK = 0xC084FC       # Tím hồng nhẹ
+
+try:
+    from core.ui_theme import (
+        COLOR_DARK as MK_COLOR_DARK,
+        COLOR_SUCCESS as MK_COLOR_SUCCESS,
+        COLOR_DANGER as MK_COLOR_DANGER,
+        COLOR_BRAND as MK_COLOR_BRAND,
+        ornamental_title as mk_ornamental_title,
+        fmt_callout as mk_fmt_callout,
+        fmt_kv as mk_fmt_kv,
+    )
+except Exception:
+    MK_COLOR_DARK = 0x2B2D31
+    MK_COLOR_SUCCESS = 0x57F287
+    MK_COLOR_DANGER = 0xED4245
+    MK_COLOR_BRAND = 0x5865F2
+
+    def mk_ornamental_title(text: str) -> str:
+        return f"✦•┈๑⋅⋯ {text.strip().upper()} ⋯⋅๑┈·✦"
+
+    def mk_fmt_callout(headline: str, subline: str = "") -> str:
+        base = f"**`୧` ⋅ {headline}**"
+        return f"{base}\n> * __**{subline}**__" if subline else base
+
+    def mk_fmt_kv(icon: str, label: str, value: Any, code: bool = True) -> str:
+        val_str = f"`{value}`" if code else str(value)
+        return f"• {icon} **{label}:** {val_str}" if icon else f"• **{label}:** {val_str}"
 
 
 # =============================================================================
@@ -511,6 +538,12 @@ def init_db():
             c.execute("ALTER TABLE legit_orders ADD COLUMN stars INTEGER DEFAULT 5")
         ensure_bank_tx_table(conn)
         conn.commit()
+
+    try:
+        from core.db_migrations import run_migrations
+        run_migrations(DB_PATH, os.path.dirname(os.path.abspath(__file__)))
+    except Exception as e_mig:
+        print(f"⚠️ [DB MIGRATIONS] Lỗi chạy migration: {e_mig}")
 
 
 # =============================================================================
@@ -909,7 +942,6 @@ def auto_cleanup_and_migrate_host_files():
         os.path.join(config_dir, "ai_runtime_config.json"),
         os.path.join(data_dir, "channel_models.json"),
         os.path.join(base_dir, "stream_config.json"),
-        os.path.join(base_dir, "vietnamese_dictionary.txt"),
     ]
     for obs_path in obsolete_files:
         if os.path.exists(obs_path):
@@ -948,14 +980,24 @@ ALLOWED_COGS = [
     "host_renewal",
     "info_lookup",
     "mk_extras",
+    "mk_parity",
     "product_panel",
+    "renewal",
     "security_ticket_secret",
     "server_fund",
+    "warranty",
     "web_dashboard",
+    "web_menu",
     "word_guard",
 ]
 if os.getenv("ENABLE_CUSTOM_RPC", "").strip().lower() in ("1", "true", "yes"):
     ALLOWED_COGS.append("custom_rpc")
+
+
+async def _record_ticket_opened_helper(*args, **kwargs):
+    from cogs.security_ticket_secret import record_ticket_opened
+    return await record_ticket_opened(*args, **kwargs)
+
 
 # Chia sẻ helper functions cho các module mở rộng (cogs)
 bot.mk_helpers = {
@@ -965,6 +1007,13 @@ bot.mk_helpers = {
     "DB_PATH": DB_PATH,
     "PORT": PORT,
     "DASHBOARD_OWNER_IDS": DASHBOARD_OWNER_IDS,
+    "get_user_perm_level": lambda member: get_user_perm_level(member),
+    "create_store_ticket_channel": lambda *args, **kwargs: create_store_ticket_channel(*args, **kwargs),
+    "move_ticket_to_category": lambda *args, **kwargs: move_ticket_to_category(*args, **kwargs),
+    "get_user_total_spent": lambda guild_id, user_id: get_user_total_spent(guild_id, user_id),
+    "sync_user_vip_roles": lambda guild, member, notify_channel=None: check_and_upgrade_vip_role(guild, member, notify_channel=notify_channel),
+    "check_and_upgrade_vip_role": lambda guild, member, notify_channel=None: check_and_upgrade_vip_role(guild, member, notify_channel=notify_channel),
+    "record_ticket_opened": lambda *args, **kwargs: _record_ticket_opened_helper(*args, **kwargs),
     "process_sepay_webhook_data": lambda data: process_sepay_webhook_data(data),
     "run_discord_backup": lambda target_channel=None, reason="manual": run_discord_backup(target_channel=target_channel, reason=reason),
     "load_ticket_panel_config": lambda: load_ticket_panel_config(),
@@ -2433,51 +2482,250 @@ class TicketCreateBillModal(ui.Modal, title="📦 Lên Đơn Hàng (Tạo Bill)"
             )
 
 
+def _is_ticket_staff(member: discord.abc.User) -> bool:
+    if isinstance(member, discord.Member):
+        return (
+            member.guild_permissions.manage_messages
+            or member.guild_permissions.administrator
+            or get_user_perm_level(member) >= 2
+        )
+    return False
+
+
+async def _ticket_handle_create_bill(interaction: discord.Interaction):
+    if not _is_ticket_staff(interaction.user):
+        return await interaction.response.send_message(
+            "❌ Chỉ Nhân viên / Admin mới có quyền lên đơn (Tạo Bill)!", ephemeral=True
+        )
+    cust_id = 0
+    if interaction.channel and interaction.channel.topic:
+        m_uid = re.search(r"\((\d{15,21})\)", interaction.channel.topic)
+        if m_uid:
+            cust_id = int(m_uid.group(1))
+    await interaction.response.send_modal(TicketCreateBillModal(default_customer_id=cust_id))
+
+
+async def _ticket_handle_done(interaction: discord.Interaction):
+    if not _is_ticket_staff(interaction.user):
+        return await interaction.response.send_message(
+            "❌ Chỉ Nhân viên / Admin mới có quyền hoàn tất đơn!", ephemeral=True
+        )
+
+    row = None
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM legit_orders WHERE guild_id = ? AND channel_id = ? AND status = 'pending' ORDER BY order_id DESC LIMIT 1",
+            (interaction.guild_id, interaction.channel_id),
+        ).fetchone()
+        if not row and interaction.channel and interaction.channel.topic:
+            m_b = re.search(r"Bill\s*#?(\d+)", interaction.channel.topic, re.I)
+            if m_b:
+                row = resolve_order_row_by_bill_no(interaction.guild_id, int(m_b.group(1)))
+                if row and row["status"] != "pending":
+                    row = None
+            if not row:
+                m_u = re.search(r"\((\d{15,21})\)", interaction.channel.topic)
+                if m_u:
+                    row = conn.execute(
+                        "SELECT * FROM legit_orders WHERE guild_id = ? AND customer_id = ? AND status = 'pending' ORDER BY order_id DESC LIMIT 1",
+                        (interaction.guild_id, int(m_u.group(1))),
+                    ).fetchone()
+
+    if not row:
+        return await interaction.response.send_message(
+            "⚠️ Không tìm thấy đơn hàng đang chờ (`⏳ Đang thực hiện`) nào trong phòng Ticket này!\n"
+            "💡 Nếu bạn nhớ số Bill, hãy gõ `.done <số_bill>` (VD: `.done 286`) hoặc gõ `.bills` để xem danh sách.",
+            ephemeral=True,
+        )
+
+    await interaction.response.defer()
+    order_id = row["order_id"]
+    bill_no = get_bill_number_for_order(interaction.guild_id, order_id)
+    qty = row["quantity"] if ("quantity" in row.keys() and row["quantity"]) else 1
+
+    with get_db() as conn:
+        conn.execute("UPDATE legit_orders SET status = 'done' WHERE order_id = ?", (order_id,))
+        conn.commit()
+
+    # Update dòng bill trong kênh bill
+    log_ch_id = row["order_log_channel_id"] if "order_log_channel_id" in row.keys() else 0
+    log_msg_id = row["order_log_message_id"] if "order_log_message_id" in row.keys() else 0
+    if log_ch_id and log_msg_id:
+        log_ch = interaction.guild.get_channel(log_ch_id)
+        if log_ch:
+            try:
+                log_msg = await log_ch.fetch_message(log_msg_id)
+                if log_msg:
+                    done_line = format_bill_line(
+                        interaction.guild,
+                        bill_no=bill_no,
+                        customer_id=row["customer_id"],
+                        item_name=row["item_name"],
+                        quantity=qty,
+                        is_done=True,
+                    )
+                    await log_msg.edit(content=done_line, embed=None, view=None)
+            except Exception:
+                pass
+
+    # KHÔNG gửi DM xin legit nữa để tránh lỗi nhân đôi đơn
+    await interaction.followup.send(
+        f"✅ Đã hoàn thành đơn hàng **Bill #{bill_no}** (Đã cập nhật trạng thái trong kênh quản lý bill và xác nhận hoàn tất cho <@{row['customer_id']}>).",
+        allowed_mentions=discord.AllowedMentions(users=True),
+    )
+
+    if isinstance(interaction.channel, discord.TextChannel):
+        await move_ticket_to_category(interaction.guild, interaction.channel, "done", actor=interaction.user)
+
+
+async def _ticket_handle_rename(interaction: discord.Interaction):
+    is_author = str(interaction.user.id) in (interaction.channel.topic or "")
+    if not (_is_ticket_staff(interaction.user) or is_author):
+        return await interaction.response.send_message(
+            "❌ Bạn không có thẩm quyền đổi tên Ticket này!", ephemeral=True
+        )
+    await interaction.response.send_modal(RenameTicketModal())
+
+
+async def _ticket_handle_send_acc(interaction: discord.Interaction):
+    await interaction.response.send_modal(SendAccountModal())
+
+
+async def _ticket_handle_security(interaction: discord.Interaction):
+    embed = build_warranty_embed(interaction.guild)
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+async def _ticket_handle_close_request(interaction: discord.Interaction):
+    if not _is_ticket_staff(interaction.user):
+        return await interaction.response.send_message(
+            "❌ Chỉ Nhân viên / Admin mới có quyền gửi yêu cầu đóng Ticket!", ephemeral=True
+        )
+    from cogs.security_ticket_secret import TicketCloseReasonModal
+    await interaction.response.send_modal(TicketCloseReasonModal())
+
+
+class TicketToolsSelect(ui.Select):
+    """Menu gọn Row 1 gom toàn bộ tiện ích phụ của Ticket (Bill / Done / Đổi tên / Acc / Bảo hành / YC Đóng)."""
+    def __init__(self, guild: Optional[discord.Guild] = None):
+        cfg_btns = load_menus_ui_config().get("ticket_inside", {}).get("buttons", {})
+
+        def _lbl(key: str, default: str) -> str:
+            b = cfg_btns.get(key)
+            if isinstance(b, dict) and str(b.get("label") or "").strip():
+                return str(b["label"]).strip()[:100]
+            return default
+
+        def _emj(key: str, default: str):
+            b = cfg_btns.get(key)
+            if isinstance(b, dict) and str(b.get("emoji") or "").strip():
+                parsed = parse_discord_emoji(str(b["emoji"]).strip(), guild)
+                if parsed:
+                    return parsed
+            return default
+
+        options = [
+            discord.SelectOption(
+                label=_lbl("create_bill", "Lên Đơn Bill"),
+                value="create_bill",
+                emoji=_emj("create_bill", "📦"),
+                description="Staff tạo Bill mới cho đơn hàng trong Ticket",
+            ),
+            discord.SelectOption(
+                label=_lbl("done", "Done Đơn"),
+                value="done",
+                emoji=_emj("done", "✅"),
+                description="Staff hoàn tất Bill đang chờ & chuyển sang mục Done",
+            ),
+            discord.SelectOption(
+                label=_lbl("rename", "Đổi Tên Kênh"),
+                value="rename",
+                emoji=_emj("rename", "✏️"),
+                description="Đổi tên phòng Ticket hiện tại",
+            ),
+            discord.SelectOption(
+                label=_lbl("send_acc", "Gửi Thông Tin Acc"),
+                value="send_acc",
+                emoji=_emj("send_acc", "📥"),
+                description="Khách / Staff gửi TK, MK, 2FA, Cookie bảo mật",
+            ),
+            discord.SelectOption(
+                label=_lbl("security", "Chính Sách & Bảo Hành"),
+                value="security",
+                emoji=_emj("security", "🛡️"),
+                description="Xem quy định bảo mật, bảo hành 1-1 & hướng dẫn /baohanh",
+            ),
+            discord.SelectOption(
+                label=_lbl("close_req", "Gửi Yêu Cầu Đóng"),
+                value="close_req",
+                emoji=_emj("close_req", "📩"),
+                description="Staff gửi bảng xác nhận đóng Ticket tới khách hàng",
+            ),
+        ]
+        super().__init__(
+            placeholder="🛠️ Tiện ích Ticket (Bill / Done / Đổi tên / Acc / Bảo hành)...",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="store:ticket_tools_select",
+            row=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        action = self.values[0]
+        if action == "create_bill":
+            await _ticket_handle_create_bill(interaction)
+        elif action == "done":
+            await _ticket_handle_done(interaction)
+        elif action == "rename":
+            await _ticket_handle_rename(interaction)
+        elif action == "send_acc":
+            await _ticket_handle_send_acc(interaction)
+        elif action == "security":
+            await _ticket_handle_security(interaction)
+        elif action == "close_req":
+            await _ticket_handle_close_request(interaction)
+
+
 class TicketControlView(ui.View):
-    """Bảng điều khiển Ticket Persistent (Tất cả nút hỗ trợ Custom Emoji động & Label từ menus_ui_config.json)."""
+    """Bảng điều khiển Ticket tinh gọn (Row 0: 3 nút lõi | Row 1: Tiện ích Ticket | Row 2: Phân loại Danh mục)."""
     def __init__(self, guild: Optional[discord.Guild] = None):
         super().__init__(timeout=None)
+        self.add_item(TicketToolsSelect(guild=guild))
         self.add_item(TicketCategorySelect())
         self._apply_button_configs(guild)
 
     def _apply_button_configs(self, guild: Optional[discord.Guild] = None):
         cfg = load_menus_ui_config().get("ticket_inside", {})
         btns = cfg.get("buttons", {})
-        btn_map = {
-            "claim": self.claim_ticket,
-            "create_bill": self.create_bill_from_ticket_btn,
-            "done": self.ticket_done_btn,
-            "rename": self.rename_ticket_btn,
-            "qr": self.show_qr,
-            "send_acc": self.ticket_send_acc_btn,
-            "security": self.show_security,
-            "close_req": self.close_request_ticket,
-            "close": self.close_ticket,
+        btn_defaults = {
+            "claim": (self.claim_ticket, "Nhận Ticket", "✅"),
+            "qr": (self.show_qr, "Thanh Toán / QR", "💳"),
+            "close": (self.close_ticket, "Đóng Ticket", "🔒"),
         }
-        for key, btn_obj in btn_map.items():
+        for key, (btn_obj, def_lbl, def_emj) in btn_defaults.items():
             bcfg = btns.get(key)
             if isinstance(bcfg, dict):
                 lbl = str(bcfg.get("label") or "").strip()
-                if lbl:
-                    btn_obj.label = lbl[:80]
+                btn_obj.label = (lbl or def_lbl)[:80]
                 raw_em = str(bcfg.get("emoji") or "").strip()
-                btn_obj.emoji = parse_discord_emoji(raw_em, guild) if raw_em else None
+                if raw_em:
+                    parsed = parse_discord_emoji(raw_em, guild)
+                    btn_obj.emoji = parsed if parsed else def_emj
+                else:
+                    btn_obj.emoji = def_emj
 
     @ui.button(
-        label="Nhận",
-        style=discord.ButtonStyle.secondary,
+        label="Nhận Ticket",
+        emoji="✅",
+        style=discord.ButtonStyle.success,
         custom_id="store:ticket_claim",
         row=0,
     )
     async def claim_ticket(self, interaction: discord.Interaction, button: ui.Button):
-        is_staff = (
-            interaction.user.guild_permissions.manage_messages
-            or interaction.user.guild_permissions.administrator
-            or get_user_perm_level(interaction.user) >= 2
-        )
-        if not is_staff:
+        if not _is_ticket_staff(interaction.user):
             return await interaction.response.send_message(
-                "Chỉ Staff mới nhận được ticket.", ephemeral=True
+                "❌ Chỉ Staff / Admin mới có quyền nhận Ticket.", ephemeral=True
             )
 
         if not interaction.message.embeds:
@@ -2485,155 +2733,35 @@ class TicketControlView(ui.View):
 
         cfg_ti = load_menus_ui_config().get("ticket_inside", {})
         re_fn = lambda s: resolve_guild_emojis_in_text(interaction.guild, str(s or ""))
-        c_emj = re_fn(cfg_ti.get("status_claimed_emoji", ""))
-        c_txt = re_fn(cfg_ti.get("status_claimed_text", "{staff}")).replace("{staff}", interaction.user.mention)
+        c_emj = re_fn(cfg_ti.get("status_claimed_emoji", "✅")).strip()
+        c_txt = re_fn(cfg_ti.get("status_claimed_text", "Đã tiếp nhận bởi {staff}")).replace("{staff}", interaction.user.mention)
 
         embed = interaction.message.embeds[0]
         desc = embed.description or ""
         status_rep = f"{c_emj} {c_txt}".strip()
         if "Trạng thái:" in desc:
-            new_desc = re.sub(r"• \*\*Trạng thái:\*\* .*", f"• **Trạng thái:** {status_rep}", desc)
+            new_desc = re.sub(
+                r"• [^\n]*\*\*Trạng thái:\*\* .*",
+                f"• {c_emj or '✅'} **Trạng thái:** {c_txt}",
+                desc,
+            )
         else:
             new_desc = re.sub(r"·\s*Chờ nhận", f"· {status_rep}", desc)
         embed.description = new_desc
-        embed.color = COLOR_SUCCESS
+        embed.color = MK_COLOR_SUCCESS
 
         self._apply_button_configs(interaction.guild)
         button.disabled = True
-        button.label = f"{interaction.user.display_name[:20]}"
+        button.label = f"Đã nhận: {interaction.user.display_name[:20]}"
         await interaction.response.edit_message(embed=embed, view=self)
 
-        reply_tpl = re_fn(cfg_ti.get("claim_reply", "{staff} đã nhận."))
+        reply_tpl = re_fn(cfg_ti.get("claim_reply", "✅ Nhân viên {staff} đã tiếp nhận Ticket này!"))
         await interaction.channel.send(reply_tpl.replace("{staff}", interaction.user.mention))
 
     @ui.button(
-        label="Bill",
-        style=discord.ButtonStyle.secondary,
-        custom_id="store:ticket_create_bill",
-        row=0,
-    )
-    async def create_bill_from_ticket_btn(self, interaction: discord.Interaction, button: ui.Button):
-        is_staff = (
-            interaction.user.guild_permissions.manage_messages
-            or interaction.user.guild_permissions.administrator
-            or get_user_perm_level(interaction.user) >= 2
-        )
-        if not is_staff:
-            return await interaction.response.send_message(
-                "❌ Chỉ Nhân viên / Admin mới có quyền lên đơn (Tạo Bill)!", ephemeral=True
-            )
-        cust_id = 0
-        if interaction.channel and interaction.channel.topic:
-            m_uid = re.search(r"\((\d{15,21})\)", interaction.channel.topic)
-            if m_uid:
-                cust_id = int(m_uid.group(1))
-        await interaction.response.send_modal(TicketCreateBillModal(default_customer_id=cust_id))
-
-    @ui.button(
-        label="Done",
-        style=discord.ButtonStyle.secondary,
-        custom_id="store:ticket_done_btn",
-        row=0,
-    )
-    async def ticket_done_btn(self, interaction: discord.Interaction, button: ui.Button):
-        is_staff = (
-            interaction.user.guild_permissions.manage_messages
-            or interaction.user.guild_permissions.administrator
-            or get_user_perm_level(interaction.user) >= 2
-        )
-        if not is_staff:
-            return await interaction.response.send_message(
-                "❌ Chỉ Nhân viên / Admin mới có quyền hoàn tất đơn!", ephemeral=True
-            )
-
-        row = None
-        with get_db() as conn:
-            row = conn.execute(
-                "SELECT * FROM legit_orders WHERE guild_id = ? AND channel_id = ? AND status = 'pending' ORDER BY order_id DESC LIMIT 1",
-                (interaction.guild_id, interaction.channel_id),
-            ).fetchone()
-            if not row and interaction.channel and interaction.channel.topic:
-                m_b = re.search(r"Bill\s*#?(\d+)", interaction.channel.topic, re.I)
-                if m_b:
-                    row = resolve_order_row_by_bill_no(interaction.guild_id, int(m_b.group(1)))
-                    if row and row["status"] != "pending":
-                        row = None
-                if not row:
-                    m_u = re.search(r"\((\d{15,21})\)", interaction.channel.topic)
-                    if m_u:
-                        row = conn.execute(
-                            "SELECT * FROM legit_orders WHERE guild_id = ? AND customer_id = ? AND status = 'pending' ORDER BY order_id DESC LIMIT 1",
-                            (interaction.guild_id, int(m_u.group(1))),
-                        ).fetchone()
-
-        if not row:
-            return await interaction.response.send_message(
-                "⚠️ Không tìm thấy đơn hàng đang chờ (`⏳ Đang thực hiện`) nào trong phòng Ticket này!\n"
-                "💡 Nếu bạn nhớ số Bill, hãy gõ `.done <số_bill>` (VD: `.done 286`) hoặc gõ `.bills` để xem danh sách.",
-                ephemeral=True,
-            )
-
-        await interaction.response.defer()
-        order_id = row["order_id"]
-        bill_no = get_bill_number_for_order(interaction.guild_id, order_id)
-        qty = row["quantity"] if ("quantity" in row.keys() and row["quantity"]) else 1
-
-        with get_db() as conn:
-            conn.execute("UPDATE legit_orders SET status = 'done' WHERE order_id = ?", (order_id,))
-            conn.commit()
-
-        # Update dòng bill trong kênh bill
-        log_ch_id = row["order_log_channel_id"] if "order_log_channel_id" in row.keys() else 0
-        log_msg_id = row["order_log_message_id"] if "order_log_message_id" in row.keys() else 0
-        if log_ch_id and log_msg_id:
-            log_ch = interaction.guild.get_channel(log_ch_id)
-            if log_ch:
-                try:
-                    log_msg = await log_ch.fetch_message(log_msg_id)
-                    if log_msg:
-                        done_line = format_bill_line(
-                            interaction.guild,
-                            bill_no=bill_no,
-                            customer_id=row["customer_id"],
-                            item_name=row["item_name"],
-                            quantity=qty,
-                            is_done=True,
-                        )
-                        await log_msg.edit(content=done_line, embed=None, view=None)
-                except Exception:
-                    pass
-
-        # KHÔNG gửi DM xin legit nữa để tránh lỗi nhân đôi đơn
-        await interaction.followup.send(
-            f"✅ Đã hoàn thành đơn hàng **Bill #{bill_no}** (Đã cập nhật trạng thái trong kênh quản lý bill và xác nhận hoàn tất cho <@{row['customer_id']}>).",
-            allowed_mentions=discord.AllowedMentions(users=True),
-        )
-
-        if isinstance(interaction.channel, discord.TextChannel):
-            await move_ticket_to_category(interaction.guild, interaction.channel, "done", actor=interaction.user)
-
-    @ui.button(
-        label="Đổi tên",
-        style=discord.ButtonStyle.secondary,
-        custom_id="store:ticket_rename",
-        row=0,
-    )
-    async def rename_ticket_btn(self, interaction: discord.Interaction, button: ui.Button):
-        is_staff = (
-            interaction.user.guild_permissions.manage_messages
-            or interaction.user.guild_permissions.administrator
-            or get_user_perm_level(interaction.user) >= 2
-        )
-        is_author = str(interaction.user.id) in (interaction.channel.topic or "")
-        if not (is_staff or is_author):
-            return await interaction.response.send_message(
-                "❌ Bạn không có thẩm quyền đổi tên Ticket này!", ephemeral=True
-            )
-        await interaction.response.send_modal(RenameTicketModal())
-
-    @ui.button(
-        label="QR",
-        style=discord.ButtonStyle.secondary,
+        label="Thanh Toán / QR",
+        emoji="💳",
+        style=discord.ButtonStyle.primary,
         custom_id="store:ticket_qr",
         row=0,
     )
@@ -2706,49 +2834,21 @@ class TicketControlView(ui.View):
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @ui.button(
-        label="Gửi Acc",
-        style=discord.ButtonStyle.secondary,
-        custom_id="store:ticket_send_acc",
-        row=1,
-    )
-    async def ticket_send_acc_btn(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.send_modal(SendAccountModal())
-
-    @ui.button(
-        label="Bảo mật",
-        style=discord.ButtonStyle.secondary,
-        custom_id="store:ticket_security",
-        row=1,
-    )
-    async def show_security(self, interaction: discord.Interaction, button: ui.Button):
-        embed = build_warranty_embed(interaction.guild)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @ui.button(
-        label="YC Đóng",
-        style=discord.ButtonStyle.secondary,
-        custom_id="store:ticket_close_request",
-        row=1,
-    )
-    async def close_request_ticket(self, interaction: discord.Interaction, button: ui.Button):
-        from cogs.security_ticket_secret import TicketCloseReasonModal
-        await interaction.response.send_modal(TicketCloseReasonModal())
-
-    @ui.button(
-        label="Đóng",
+        label="Đóng Ticket",
+        emoji="🔒",
         style=discord.ButtonStyle.danger,
         custom_id="store:ticket_close",
-        row=1,
+        row=0,
     )
     async def close_ticket(self, interaction: discord.Interaction, button: ui.Button):
         from cogs.security_ticket_secret import execute_ticket_close_workflow, _closing_ticket_channels
         channel = interaction.channel
         if channel.id in _closing_ticket_channels:
             return await interaction.response.send_message(
-                "Đang đóng ticket...", ephemeral=True
+                "⏳ Ticket này đang được xuất Transcript & đóng...", ephemeral=True
             )
         await interaction.response.send_message(
-            "Lưu transcript & đóng sau 5s..."
+            "⏳ **Đang lưu HTML Transcript & đóng Ticket sau 5 giây...**"
         )
         await execute_ticket_close_workflow(
             channel=channel,
@@ -2756,6 +2856,36 @@ class TicketControlView(ui.View):
             reason="Đóng trực tiếp qua nút Đóng Ticket",
             bot=interaction.client,
         )
+
+
+class TicketLegacyActionView(ui.View):
+    """Persistent compatibility view cho các Ticket cũ đang mở trước bản nâng cấp (giữ 6 custom_id nút cũ)."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @ui.button(label="Bill", style=discord.ButtonStyle.secondary, custom_id="store:ticket_create_bill", row=0)
+    async def legacy_create_bill(self, interaction: discord.Interaction, button: ui.Button):
+        await _ticket_handle_create_bill(interaction)
+
+    @ui.button(label="Done", style=discord.ButtonStyle.secondary, custom_id="store:ticket_done_btn", row=0)
+    async def legacy_done(self, interaction: discord.Interaction, button: ui.Button):
+        await _ticket_handle_done(interaction)
+
+    @ui.button(label="Đổi tên", style=discord.ButtonStyle.secondary, custom_id="store:ticket_rename", row=0)
+    async def legacy_rename(self, interaction: discord.Interaction, button: ui.Button):
+        await _ticket_handle_rename(interaction)
+
+    @ui.button(label="Gửi Acc", style=discord.ButtonStyle.secondary, custom_id="store:ticket_send_acc", row=1)
+    async def legacy_send_acc(self, interaction: discord.Interaction, button: ui.Button):
+        await _ticket_handle_send_acc(interaction)
+
+    @ui.button(label="Bảo mật", style=discord.ButtonStyle.secondary, custom_id="store:ticket_security", row=1)
+    async def legacy_security(self, interaction: discord.Interaction, button: ui.Button):
+        await _ticket_handle_security(interaction)
+
+    @ui.button(label="YC Đóng", style=discord.ButtonStyle.secondary, custom_id="store:ticket_close_request", row=1)
+    async def legacy_close_req(self, interaction: discord.Interaction, button: ui.Button):
+        await _ticket_handle_close_request(interaction)
 
 
 _APP_EMOJI_CACHE: list = []
@@ -3154,15 +3284,20 @@ def parse_discord_emoji(raw: str, guild: Optional[discord.Guild] = None):
 def load_ticket_panel_config() -> dict:
     cfg_file = os.path.join(os.path.dirname(__file__), "config", "ticket_panel_config.json")
     default = {
-        "title": "🛒 TRUNG TÂM GIAO DỊCH & HỖ TRỢ TỰ ĐỘNG",
-        "description": "Quý khách vui lòng chọn đúng nút bên dưới để hệ thống hỗ trợ nhanh nhất:\n• Mở ticket mua tài khoản, dịch vụ Discord, AI, Phim ảnh.\n• Mở ticket hỏi đáp, tư vấn kỹ thuật, bảo hành 1 đổi 1.\n• Lấy mã QR chuyển khoản tự động.",
+        "title": mk_ornamental_title("TRUNG TÂM HỖ TRỢ & GIAO DỊCH"),
+        "description": (
+            f"{mk_fmt_callout('Chào mừng quý khách đến với gian hàng!', 'Chọn đúng nút bên dưới để mở phòng hỗ trợ riêng tư 1-1.')}\n\n"
+            "• 🛒 **Mua Hàng:** Đặt mua dịch vụ, tài khoản bản quyền, Nitro / AI / Media.\n"
+            "• ❓ **Hỗ Trợ / Bảo Hành:** Tư vấn gói dịch vụ, báo lỗi & bảo hành 1 đổi 1 (`/baohanh`).\n"
+            "• 🔒 **An toàn 100%:** Tự động lưu HTML Transcript bảo vệ quyền lợi khách hàng."
+        ),
         "color": "#2B2D31",
         "banner_url": "",
-        "footer": "Tự động lưu HTML Transcript bảo vệ quyền lợi khách hàng",
+        "footer": "Uy Tín Tạo Nên Thương Hiệu • Hỗ Trợ 24/7",
         "buttons": {
-            "buy": {"label": "Ticket Mua Hàng", "emoji": "🛒", "style": "success"},
-            "ask": {"label": "Ticket Hỏi Đáp / BH", "emoji": "❓", "style": "secondary"},
-            "qr": {"label": "Xem STK / VietQR", "emoji": "💳", "style": "primary"},
+            "buy": {"label": "Mua Hàng", "emoji": "🛒", "style": "success"},
+            "ask": {"label": "Hỗ Trợ / Bảo Hành", "emoji": "❓", "style": "primary"},
+            "qr": {"label": "VietQR", "emoji": "💳", "style": "secondary"},
         },
         "extra_buttons": [],
     }
@@ -3502,50 +3637,46 @@ def load_menus_ui_config() -> dict:
     cfg_file = os.path.join(os.path.dirname(__file__), "config", "menus_ui_config.json")
     default = {
         "ticket_inside": {
-            "welcome_ping": "🔔 {user} | Đội ngũ Quản trị viên sẽ hỗ trợ bạn ngay!",
+            "welcome_ping": "{user}",
             "status_waiting_emoji": "⏳",
-            "status_waiting_text": "*Đang chờ nhân viên tiếp nhận...*",
+            "status_waiting_text": "Đang chờ nhân viên tiếp nhận",
             "status_claimed_emoji": "✅",
-            "status_claimed_text": "*Đã được tiếp nhận bởi {staff}*",
-            "claim_reply": "✨ Nhân viên {staff} đã nhận hỗ trợ Ticket này. Quý khách vui lòng chờ trong giây lát!",
-            "welcome_hint": "*Staff có thể chọn Menu bên dưới để chuyển Ticket sang **Đang Lên Đơn** hoặc gõ `.lendon @khách <tiền> <món>` để tự động lên đơn.*",
-            "footer": "{guild} • Hệ thống Ticket Phân Danh Mục Tự Động",
+            "status_claimed_text": "Đã tiếp nhận bởi {staff}",
+            "claim_reply": "✅ Nhân viên {staff} đã tiếp nhận Ticket này và sẽ hỗ trợ bạn ngay!",
+            "welcome_hint": "> *Dùng menu **Tiện ích Ticket** bên dưới để lên bill, đổi tên, gửi acc hoặc xem chính sách bảo hành (`/baohanh`).*",
+            "footer": "{guild} - Uy Tín Tạo Nên Thương Hiệu",
             "color": "#2B2D31",
             "buttons": {
-                "claim": {"emoji": "✅", "label": "Claim Ticket"},
+                "claim": {"emoji": "✅", "label": "Nhận Ticket"},
+                "qr": {"emoji": "💳", "label": "Thanh Toán / QR"},
+                "close": {"emoji": "🔒", "label": "Đóng Ticket"},
                 "create_bill": {"emoji": "📦", "label": "Lên Đơn Bill"},
                 "done": {"emoji": "✅", "label": "Done Đơn"},
                 "rename": {"emoji": "✏️", "label": "Đổi Tên Kênh"},
-                "qr": {"emoji": "💳", "label": "Xem STK / VietQR"},
                 "send_acc": {"emoji": "📥", "label": "Gửi Thông Tin Acc"},
-                "security": {"emoji": "📌", "label": "Hướng Dẫn Bảo Mật"},
-                "close_req": {"emoji": "🔔", "label": "Yêu Cầu Đóng"},
-                "close": {"emoji": "⏹️", "label": "Đóng Ticket"},
+                "security": {"emoji": "🛡️", "label": "Chính Sách & Bảo Hành"},
+                "close_req": {"emoji": "📩", "label": "Gửi Yêu Cầu Đóng"},
             },
         },
         "warranty": {
-            "emoji": "📌",
-            "title": "QUY ĐỊNH BẢO HÀNH & HƯỚNG DẪN BẢO MẬT",
-            "color": "#F1C40F",
+            "emoji": "🛡️",
+            "title": mk_ornamental_title("CHÍNH SÁCH BẢO HÀNH & BẢO MẬT"),
+            "color": "#2B2D31",
             "description": (
-                "Để đảm bảo quyền lợi **Bảo hành 1 đổi 1 Full thời gian**, quý khách vui lòng tuân thủ:\n\n"
-                "```text\n"
-                "1. Tuyệt đối KHÔNG tự ý đổi mật khẩu / Email đối với tài khoản dùng chung hoặc tài khoản thuê.\n"
-                "2. Không chia sẻ Cookie / Token ra ngoài hoặc đăng nhập vượt quá số thiết bị quy định.\n"
-                "3. Đối với gói Nâng Chính Chủ / Add Family: Bảo mật tuyệt đối 100% trên tài khoản riêng của quý khách.\n"
-                "4. Nếu gặp sự cố đăng nhập, vui lòng nhắn ngay tại Ticket để được cấp đổi mới trong 1 phút!\n"
-                "```"
+                f"{mk_fmt_callout('Cam kết bảo hành 1 đổi 1 minh bạch & nhanh chóng!', 'Vui lòng tuân thủ quy định sử dụng để giữ trọn quyền lợi bảo hành.')}\n\n"
+                "• 🔒 Không tự ý đổi mật khẩu / email đối với tài khoản dùng chung hoặc tài khoản thuê.\n"
+                "• 🚫 Không chia sẻ Cookie / Token hoặc đăng nhập vượt quá số thiết bị quy định.\n"
+                "• 🛡️ Gặp sự cố? Gõ lệnh **`/baohanh`** để tra cứu mã bảo hành & gửi yêu cầu đổi mới 1-1 ngay trong Ticket!"
             ),
         },
         "store_panel_buttons": {
-            "select_placeholder": "🔍 Bấm vào đây để chọn xem chi tiết sản phẩm...",
-            "buy_ticket": {"emoji": "🛒", "label": "Ticket Mua Hàng"},
-            "ask_ticket": {"emoji": "❓", "label": "Ticket Hỏi Đáp / BH"},
-            "qr": {"emoji": "💳", "label": "Xem STK / VietQR"},
-            "warranty": {"emoji": "📜", "label": "Quy Định Bảo Hành"},
-            "refresh": {"emoji": "🔄", "label": "Làm Mới Bảng"},
-            "buy_now": {"emoji": "🪽", "label": "Mua Ngay (Mở Ticket Riêng)"},
-            "qr_now": {"emoji": "⚡", "label": "Quét VietQR Thanh Toán"},
+            "select_placeholder": "🛍️ Chọn sản phẩm để xem chi tiết & đặt hàng...",
+            "buy_ticket": {"emoji": "🛒", "label": "Mua Ngay"},
+            "ask_ticket": {"emoji": "❓", "label": "Hỗ Trợ / Bảo Hành"},
+            "qr": {"emoji": "💳", "label": "VietQR"},
+            "warranty": {"emoji": "🛡️", "label": "Bảo Hành"},
+            "buy_now": {"emoji": "🛒", "label": "Mua Ngay"},
+            "qr_now": {"emoji": "💳", "label": "VietQR"},
         },
     }
     if os.path.exists(cfg_file):
@@ -3584,32 +3715,47 @@ def build_ticket_welcome_embed(
     duration_name: str,
     extra_note: str = "",
 ) -> tuple[str, discord.Embed]:
-    """Embed chào mừng Ticket kiểu lowkey siêu gọn."""
+    """Embed chào mừng Ticket chuẩn mkbot 08.11.26 Seamless Dark (#2B2D31)."""
     cfg = load_menus_ui_config().get("ticket_inside", {})
     re_fn = lambda s: resolve_guild_emojis_in_text(guild, str(s or ""))
-    w_emj = re_fn(cfg.get("status_waiting_emoji", "")).strip()
-    w_txt = re_fn(cfg.get("status_waiting_text", "Chờ nhận")).strip()
+    w_emj = re_fn(cfg.get("status_waiting_emoji", "⏳")).strip() or "⏳"
+    w_txt = re_fn(cfg.get("status_waiting_text", "Đang chờ nhân viên tiếp nhận")).strip()
     hint = re_fn(cfg.get("welcome_hint", "")).strip()
 
-    status_str = f"{w_emj} {w_txt}".strip() if w_emj else w_txt
     lines = [
-        f"{user.mention} · `{category_name}` · `{duration_name}`",
-        f"Mã: `TICKET{ticket_num}` · {status_str}",
+        mk_fmt_callout(
+            f"Xin chào {user.mention}, cảm ơn bạn đã mở Ticket!",
+            "Đội ngũ Staff sẽ tiếp nhận và hỗ trợ bạn trong giây lát.",
+        ),
+        "",
+        mk_fmt_kv("🏷️", "Dịch vụ", category_name),
+        mk_fmt_kv("⏳", "Thời hạn / Gói", duration_name),
+        mk_fmt_kv("🪪", "Mã giao dịch", f"TICKET{ticket_num}"),
+        f"• {w_emj} **Trạng thái:** {w_txt}",
     ]
     if extra_note and extra_note.strip() not in ("", "Hỗ trợ trực tiếp 1-1", "Mua hàng / Thuê tài khoản bảo hành 1 đổi 1"):
-        lines.append(f"> {extra_note.strip()[:240]}")
+        lines.append(f"> 📝 **Ghi chú:** {extra_note.strip()[:240]}")
     if hint:
+        lines.append("")
         lines.append(hint)
 
-    color_val = _parse_hex_color(cfg.get("color", "#1E1F22"), COLOR_STORE)
+    color_val = _parse_hex_color(cfg.get("color", "#2B2D31"), MK_COLOR_DARK)
     emb = discord.Embed(
-        title=f"#TICKET{ticket_num}",
-        description="\n".join(lines),
+        title=mk_ornamental_title(f"TICKET #{ticket_num}"),
+        description="\n".join(lines)[:4096],
         color=color_val,
     )
-    footer_tpl = (cfg.get("footer") or "").strip()
-    if footer_tpl:
-        emb.set_footer(text=footer_tpl.replace("{guild}", guild.name if guild else "Store")[:2048])
+    brand_name = guild.name if guild else "Store"
+    if guild is not None:
+        try:
+            st = get_guild_settings(guild.id)
+            sname = str(st.get("store_name") or "").strip()
+            if sname:
+                brand_name = sname
+        except Exception:
+            pass
+    footer_tpl = (cfg.get("footer") or "{guild} - Uy Tín Tạo Nên Thương Hiệu").strip()
+    emb.set_footer(text=footer_tpl.replace("{guild}", brand_name)[:2048])
 
     ping_tpl = re_fn(cfg.get("welcome_ping", "{user}")).strip()
     ping_txt = ping_tpl.replace("{user}", user.mention) if ping_tpl else user.mention
@@ -3617,28 +3763,55 @@ def build_ticket_welcome_embed(
 
 
 def build_warranty_embed(guild: Optional[discord.Guild]) -> discord.Embed:
-    """Embed Bảo Hành lowkey tối giản."""
+    """Embed Chính Sách Bảo Hành & Bảo Mật chuẩn mkbot 08.11.26 (#2B2D31) kèm hướng dẫn /baohanh."""
     cfg = load_menus_ui_config().get("warranty", {})
     re_fn = lambda s: resolve_guild_emojis_in_text(guild, str(s or ""))
-    w_emj = re_fn(cfg.get("emoji", "")).strip()
-    w_title = re_fn(cfg.get("title", "Bảo hành")).strip()
-    w_desc = re_fn(cfg.get("description", ""))
-    color_val = _parse_hex_color(cfg.get("color", "#1E1F22"), COLOR_STORE)
-    return discord.Embed(
-        title=f"{w_emj} {w_title}".strip()[:256],
+    w_emj = re_fn(cfg.get("emoji", "🛡️")).strip()
+    w_title = re_fn(cfg.get("title", mk_ornamental_title("CHÍNH SÁCH BẢO HÀNH & BẢO MẬT"))).strip()
+    w_desc = re_fn(cfg.get("description", "")).strip()
+    if "/baohanh" not in w_desc:
+        w_desc = (
+            f"{w_desc}\n\n"
+            "• 🛡️ **Tra cứu & yêu cầu bảo hành:** Gõ lệnh **`/baohanh`** để kiểm tra thời hạn và gửi yêu cầu đổi mới 1-1!"
+        ).strip()
+    title_out = w_title if "✦" in w_title or not w_emj else f"{w_emj} {w_title}".strip()
+    color_val = _parse_hex_color(cfg.get("color", "#2B2D31"), MK_COLOR_DARK)
+    emb = discord.Embed(
+        title=title_out[:256],
         description=w_desc[:4096],
         color=color_val,
     )
+    brand_name = guild.name if guild else "Store"
+    emb.set_footer(text=f"{brand_name} - Uy Tín Tạo Nên Thương Hiệu")
+    return emb
+
+
+def _resolve_public_web_menu_url(guild: Optional[discord.Guild] = None) -> str:
+    """Resolve URL Web Menu công khai từ PUBLIC_WEB_URL hoặc DASHBOARD_URL."""
+    raw = (os.getenv("PUBLIC_WEB_URL") or os.getenv("DASHBOARD_URL") or "").strip().rstrip("/")
+    if not raw or not raw.startswith(("http://", "https://")):
+        return ""
+    base = re.sub(r"/dash/?$", "", raw, flags=re.I).rstrip("/")
+    if guild is not None:
+        try:
+            from core.branch_service import get_branch_info
+            info = get_branch_info(DB_PATH, guild.id)
+            slug = str(info.get("branch_slug") or "").strip()
+            if slug and not slug.startswith("server-"):
+                return f"{base}/menu/{slug}"
+        except Exception:
+            pass
+    return f"{base}/menu"
 
 
 def load_panel_config_helper() -> dict:
     """Đọc cấu hình Gian Hàng Sản Phẩm từ config/panel_config.json."""
     cfg_file = os.path.join(os.path.dirname(__file__), "config", "panel_config.json")
     default = {
-        "title": "Store",
-        "description": "Chọn mục bên dưới.",
+        "title": mk_ornamental_title("GIAN HÀNG DỊCH VỤ SỐ"),
+        "description": mk_fmt_callout("Chọn sản phẩm bên dưới để xem chi tiết & đặt hàng.", "Hỗ trợ 1-1 nhanh chóng • Bảo hành rõ ràng"),
         "banner_url": "",
-        "footer": "",
+        "footer": "Uy Tín Tạo Nên Thương Hiệu • Hỗ Trợ 24/7",
     }
     if os.path.exists(cfg_file):
         try:
@@ -3662,25 +3835,61 @@ def save_panel_config_helper(cfg: dict) -> dict:
 
 def build_ticket_panel_embed(guild: Optional[discord.Guild] = None) -> discord.Embed:
     cfg = load_ticket_panel_config()
-    raw_title = (cfg.get("title") or "Support").strip()
+    raw_title = (cfg.get("title") or mk_ornamental_title("TRUNG TÂM HỖ TRỢ & GIAO DỊCH")).strip()
     raw_desc = (cfg.get("description") or "").strip()
     title = resolve_guild_emojis_in_text(guild, raw_title)
-    desc = resolve_guild_emojis_in_text(guild, raw_desc) or None
-    color_val = _parse_hex_color(cfg.get("color", "#1E1F22"), COLOR_STORE)
-    embed = discord.Embed(title=title, description=desc, color=color_val)
+    desc = resolve_guild_emojis_in_text(guild, raw_desc) or mk_fmt_callout(
+        "Chào mừng quý khách đến với gian hàng!",
+        "Chọn đúng nút bên dưới để mở phòng hỗ trợ riêng tư 1-1.",
+    )
+    color_val = _parse_hex_color(cfg.get("color", "#2B2D31"), MK_COLOR_DARK)
+    embed = discord.Embed(title=title[:256], description=desc[:4096], color=color_val)
     banner = (cfg.get("banner_url") or "").strip()
     if banner.startswith("http"):
         embed.set_image(url=banner)
     elif guild and guild.banner:
         embed.set_image(url=guild.banner.url)
     footer_txt = (cfg.get("footer") or "").strip()
-    if footer_txt:
-        embed.set_footer(text=footer_txt)
+    if not footer_txt:
+        brand_name = guild.name if guild else "Store"
+        footer_txt = f"{brand_name} - Uy Tín Tạo Nên Thương Hiệu"
+    embed.set_footer(text=footer_txt[:2048])
     return embed
 
 
+async def _handle_store_panel_quick_qr(interaction: discord.Interaction):
+    settings = get_guild_settings(interaction.guild_id)
+    note = f"MUA HANG {interaction.user.name}"
+    img_data, fallback_url = await fetch_qr_image_bytes(
+        settings["bank_code"], settings["account_no"], settings["account_name"], 0, note
+    )
+    embed = build_quick_qr_embed(
+        guild=interaction.guild,
+        settings=settings,
+        note=note,
+        channel=interaction.channel,
+    )
+    if img_data:
+        qr_file = discord.File(io.BytesIO(img_data), filename="vietqr.png")
+        embed.set_image(url="attachment://vietqr.png")
+        await interaction.response.send_message(embed=embed, file=qr_file, ephemeral=True)
+    else:
+        embed.set_image(url=fallback_url)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class StorePriceListLegacyQRView(ui.View):
+    """Persistent fallback cho nút QR trên các Bảng Ticket cũ khi panel mới hiển thị Link Web Menu."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @ui.button(label="VietQR", emoji="💳", style=discord.ButtonStyle.secondary, custom_id="store:price_qr_btn", row=0)
+    async def legacy_price_qr_btn(self, interaction: discord.Interaction, button: ui.Button):
+        await _handle_store_panel_quick_qr(interaction)
+
+
 class StorePriceListView(ui.View):
-    """View đi kèm Bảng Giá (.banggia) và Bảng Ticket (.setupticket): Lowkey minimal, đọc động từ config."""
+    """View Bảng Ticket & Bảng Giá chuẩn mkbot 08.11.26 (gọn 2-3 nút: Mua [Success], Hỗ Trợ [Primary], Web Menu [Link] / VietQR)."""
     def __init__(self, guild: Optional[discord.Guild] = None):
         super().__init__(timeout=None)
         cfg = load_ticket_panel_config()
@@ -3694,34 +3903,53 @@ class StorePriceListView(ui.View):
         }
 
         b_buy = btns.get("buy", {})
-        self.open_ticket_btn.label = (b_buy.get("label") or "Mua")[:80]
-        self.open_ticket_btn.style = style_map.get(b_buy.get("style", "secondary"), discord.ButtonStyle.secondary)
+        self.open_ticket_btn.label = (b_buy.get("label") or "Mua Hàng")[:80]
+        self.open_ticket_btn.style = style_map.get(b_buy.get("style", "success"), discord.ButtonStyle.success)
         raw_eb = str(b_buy.get("emoji") or "").strip()
-        self.open_ticket_btn.emoji = parse_discord_emoji(raw_eb, guild) if raw_eb else None
+        self.open_ticket_btn.emoji = (parse_discord_emoji(raw_eb, guild) or raw_eb) if raw_eb else "🛒"
 
         b_ask = btns.get("ask", {})
-        self.open_ask_ticket_btn.label = (b_ask.get("label") or "Hỏi / BH")[:80]
-        self.open_ask_ticket_btn.style = style_map.get(b_ask.get("style", "secondary"), discord.ButtonStyle.secondary)
+        self.open_ask_ticket_btn.label = (b_ask.get("label") or "Hỗ Trợ / Bảo Hành")[:80]
+        self.open_ask_ticket_btn.style = style_map.get(b_ask.get("style", "primary"), discord.ButtonStyle.primary)
         raw_ea = str(b_ask.get("emoji") or "").strip()
-        self.open_ask_ticket_btn.emoji = parse_discord_emoji(raw_ea, guild) if raw_ea else None
+        self.open_ask_ticket_btn.emoji = (parse_discord_emoji(raw_ea, guild) or raw_ea) if raw_ea else "❓"
 
-        b_qr = btns.get("qr", {})
-        self.price_qr_btn.label = (b_qr.get("label") or "QR")[:80]
-        self.price_qr_btn.style = style_map.get(b_qr.get("style", "secondary"), discord.ButtonStyle.secondary)
-        raw_eq = str(b_qr.get("emoji") or "").strip()
-        self.price_qr_btn.emoji = parse_discord_emoji(raw_eq, guild) if raw_eq else None
+        web_menu_url = _resolve_public_web_menu_url(guild)
+        if web_menu_url:
+            # Khi đã cấu hình PUBLIC_WEB_URL / DASHBOARD_URL, giữ panel gọn đúng 3 nút: Mua | Hỗ Trợ | Xem Web Menu
+            self.remove_item(self.price_qr_btn)
+            self.add_item(
+                ui.Button(
+                    label="Xem Web Menu",
+                    emoji="🌐",
+                    style=discord.ButtonStyle.link,
+                    url=web_menu_url,
+                    row=0,
+                )
+            )
+        else:
+            b_qr = btns.get("qr", {})
+            if isinstance(b_qr, dict) and b_qr.get("enabled") is False:
+                self.remove_item(self.price_qr_btn)
+            else:
+                self.price_qr_btn.label = (b_qr.get("label") or "VietQR")[:80]
+                self.price_qr_btn.style = style_map.get(b_qr.get("style", "secondary"), discord.ButtonStyle.secondary)
+                raw_eq = str(b_qr.get("emoji") or "").strip()
+                self.price_qr_btn.emoji = (parse_discord_emoji(raw_eq, guild) or raw_eq) if raw_eq else "💳"
 
-        for eb in (cfg.get("extra_buttons") or [])[:2]:
+        max_extra = 1 if web_menu_url else 2
+        for eb in (cfg.get("extra_buttons") or [])[:max_extra]:
             if isinstance(eb, dict) and eb.get("url") and eb.get("label"):
                 em_extra = parse_discord_emoji(eb.get("emoji", ""), guild)
-                kw = {"label": eb["label"][:80], "url": eb["url"], "style": discord.ButtonStyle.link}
+                kw = {"label": eb["label"][:80], "url": eb["url"], "style": discord.ButtonStyle.link, "row": 0}
                 if em_extra:
                     kw["emoji"] = em_extra
                 self.add_item(ui.Button(**kw))
 
     @ui.button(
-        label="Mua",
-        style=discord.ButtonStyle.secondary,
+        label="Mua Hàng",
+        emoji="🛒",
+        style=discord.ButtonStyle.success,
         custom_id="store:open_ticket_modal",
         row=0,
     )
@@ -3729,8 +3957,9 @@ class StorePriceListView(ui.View):
         await interaction.response.send_modal(TicketCreateModal())
 
     @ui.button(
-        label="Hỏi / BH",
-        style=discord.ButtonStyle.secondary,
+        label="Hỗ Trợ / Bảo Hành",
+        emoji="❓",
+        style=discord.ButtonStyle.primary,
         custom_id="store:open_ask_ticket_modal",
         row=0,
     )
@@ -3738,30 +3967,14 @@ class StorePriceListView(ui.View):
         await interaction.response.send_modal(AskTicketModal())
 
     @ui.button(
-        label="QR",
+        label="VietQR",
+        emoji="💳",
         style=discord.ButtonStyle.secondary,
         custom_id="store:price_qr_btn",
         row=0,
     )
     async def price_qr_btn(self, interaction: discord.Interaction, button: ui.Button):
-        settings = get_guild_settings(interaction.guild_id)
-        note = f"MUA HANG {interaction.user.name}"
-        img_data, fallback_url = await fetch_qr_image_bytes(
-            settings["bank_code"], settings["account_no"], settings["account_name"], 0, note
-        )
-        embed = build_quick_qr_embed(
-            guild=interaction.guild,
-            settings=settings,
-            note=note,
-            channel=interaction.channel,
-        )
-        if img_data:
-            qr_file = discord.File(io.BytesIO(img_data), filename="vietqr.png")
-            embed.set_image(url="attachment://vietqr.png")
-            await interaction.response.send_message(embed=embed, file=qr_file, ephemeral=True)
-        else:
-            embed.set_image(url=fallback_url)
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+        await _handle_store_panel_quick_qr(interaction)
 
 
 class AdminPriceListSetupView(ui.View):
@@ -7280,7 +7493,10 @@ async def on_ready():
     bot.add_view(SecretPasteView())
     bot.add_view(OpenPasteModalView())
     bot.add_view(TicketControlView())
+    bot.add_view(TicketLegacyActionView())
     bot.add_view(StorePriceListView())
+    if _resolve_public_web_menu_url():
+        bot.add_view(StorePriceListLegacyQRView())
     bot.add_view(AdminPriceListSetupView())
     bot.add_view(LegitPanelView())
     bot.add_view(OrderLegitRequestView())
@@ -13462,15 +13678,50 @@ async def process_sepay_webhook_data(data: Any) -> Dict[str, Any]:
                 except Exception as e:
                     print(f"⚠️ [SEPAY] Lỗi nâng cấp VIP: {e}")
         else:
-            # Fallback cho giao dịch chưa khớp mã Ticket/QR
+            # Fallback cho giao dịch chưa khớp mã Ticket/QR — CHỈ gửi tới guild khớp STK nhận (không broadcast đa server!)
+            tx_acc_norm = re.sub(r"[^0-9A-Za-z]", "", str(tx.get("account_number") or "")).upper()
+            if tx_acc_norm == "0000000000":
+                tx_acc_norm = ""
+
+            guild_settings_map: Dict[int, Dict[str, Any]] = {}
+            try:
+                with get_db() as conn:
+                    for srow in conn.execute("SELECT guild_id, account_no, ticket_log_channel_id FROM store_settings").fetchall():
+                        guild_settings_map[int(srow["guild_id"])] = dict(srow)
+            except Exception:
+                pass
+
+            acc_matched_guilds: List[discord.Guild] = []
+            if tx_acc_norm:
+                for g in bot.guilds:
+                    g_acc = re.sub(
+                        r"[^0-9A-Za-z]", "", str((guild_settings_map.get(g.id) or {}).get("account_no") or "")
+                    ).upper()
+                    if g_acc and g_acc != "0000000000" and g_acc == tx_acc_norm:
+                        acc_matched_guilds.append(g)
+
+            if acc_matched_guilds:
+                unmatched_target_guilds = acc_matched_guilds
+                if len(acc_matched_guilds) == 1:
+                    matched_guild_id = acc_matched_guilds[0].id
+            elif len(bot.guilds) == 1:
+                unmatched_target_guilds = list(bot.guilds)
+                matched_guild_id = bot.guilds[0].id
+            else:
+                unmatched_target_guilds = []
+                print(
+                    f"ℹ️ [SEPAY] Giao dịch chưa khớp ticket (STK nhận: {tx_acc_norm or 'N/A'}) "
+                    f"không khớp store_settings.account_no của server nào — bỏ qua broadcast đa server."
+                )
+
             guild_ch_map = scfg.get("guild_channels") or {}
-            for guild in bot.guilds:
+            for guild in unmatched_target_guilds:
                 g_entry = guild_ch_map.get(str(guild.id)) or {}
                 fb_id = int(g_entry.get("fallback_channel_id") or 0)
                 log_ch = guild.get_channel(fb_id) if fb_id else None
                 if not log_ch:
-                    settings = get_guild_settings(guild.id)
-                    log_ch_id = settings.get("ticket_log_channel_id", 0)
+                    g_st = guild_settings_map.get(guild.id) or get_guild_settings(guild.id)
+                    log_ch_id = int(g_st.get("ticket_log_channel_id") or 0)
                     log_ch = guild.get_channel(log_ch_id) if log_ch_id else None
                 if not log_ch:
                     log_ch = discord.utils.find(
@@ -13481,16 +13732,40 @@ async def process_sepay_webhook_data(data: Any) -> Dict[str, Any]:
                     fb_embed = discord.Embed(
                         title=f"SePay · +{format_vnd(amt)}",
                         description=f"ND: `{desc[:220]}`\nChưa khớp ticket · `.done @user {amt}`",
-                        color=COLOR_STORE,
+                        color=MK_COLOR_DARK,
                     )
                     try:
                         await log_ch.send(embed=fb_embed)
                     except Exception:
                         pass
 
-        # Kênh mirror log toàn bộ tiền vào (nếu admin cấu hình)
+        # Kênh mirror log toàn bộ tiền vào — CHỈ mirror tới đúng guild khớp giao dịch (hoặc khớp STK), tuyệt đối không lộ sang server khác!
         guild_ch_map = scfg.get("guild_channels") or {}
-        for guild in bot.guilds:
+        mirror_guilds: List[discord.Guild] = []
+        if target_channel and matched_guild_id:
+            mg = bot.get_guild(matched_guild_id)
+            if mg:
+                mirror_guilds = [mg]
+        else:
+            tx_acc_norm = re.sub(r"[^0-9A-Za-z]", "", str(tx.get("account_number") or "")).upper()
+            if tx_acc_norm == "0000000000":
+                tx_acc_norm = ""
+            if tx_acc_norm:
+                try:
+                    with get_db() as conn:
+                        rows_acc = conn.execute("SELECT guild_id, account_no FROM store_settings").fetchall()
+                    matched_gids = {
+                        int(r["guild_id"])
+                        for r in rows_acc
+                        if re.sub(r"[^0-9A-Za-z]", "", str(r["account_no"] or "")).upper() == tx_acc_norm
+                    }
+                    mirror_guilds = [g for g in bot.guilds if g.id in matched_gids]
+                except Exception:
+                    mirror_guilds = []
+            if not mirror_guilds and len(bot.guilds) == 1:
+                mirror_guilds = list(bot.guilds)
+
+        for guild in mirror_guilds:
             g_entry = guild_ch_map.get(str(guild.id)) or {}
             all_id = int(g_entry.get("all_log_channel_id") or 0)
             if all_id and all_id != matched_ch_id:
@@ -13499,7 +13774,7 @@ async def process_sepay_webhook_data(data: Any) -> Dict[str, Any]:
                     try:
                         mirror = discord.Embed(
                             description=f"**+{format_vnd(amt)}** · `{final_status}` · `{matched_code or '-'}` · `{(desc or '')[:120]}`",
-                            color=COLOR_SUCCESS if final_status == "matched" else COLOR_STORE,
+                            color=MK_COLOR_SUCCESS if final_status == "matched" else MK_COLOR_DARK,
                         )
                         await all_ch.send(embed=mirror)
                     except Exception:
@@ -13542,7 +13817,23 @@ async def start_webserver():
     """Khởi chạy aiohttp Web Server ngầm cùng Event Loop của Bot."""
     try:
         app = web.Application(client_max_size=30 * 1024 * 1024)
-        app.router.add_get("/", handle_health)
+
+        # Tích hợp Public Web Menu (/, /menu, /menu/{branch_slug}, /api/public/menu)
+        try:
+            from cogs.web_menu import register_web_menu
+            register_web_menu(app, bot)
+            print("🌐 [WEB MENU] Đã tích hợp Public Web Menu (/, /menu, /api/public/menu)!")
+        except Exception as e_wm:
+            print(f"⚠️ [WEB MENU] Không thể kích hoạt Public Web Menu: {e_wm}")
+
+        # Fallback GET / -> handle_health nếu cogs.web_menu chưa đăng ký GET /
+        has_root_get = any(
+            route.method == "GET" and getattr(route.resource, "canonical", None) == "/"
+            for route in app.router.routes()
+        )
+        if not has_root_get:
+            app.router.add_get("/", handle_health)
+
         app.router.add_get("/health", handle_health_json)
         app.router.add_post("/", handle_bank_webhook)
         app.router.add_post("/webhook", handle_bank_webhook)
@@ -13559,13 +13850,14 @@ async def start_webserver():
         except Exception as e_dash:
             print(f"⚠️ [DASHBOARD] Không thể kích hoạt Dashboard: {e_dash}")
 
-        # Tích hợp StreamFarming Central Host (Node.js + Reverse Proxy HTTP/WS chung 1 cổng KataBump)
-        try:
-            from streamfarm_bridge import register_streamfarm_bridge
-            register_streamfarm_bridge(app, bot)
-            print("🚀 [STREAMFARM] Đã tích hợp StreamFarming Central Host (/sf/ + /socket.io/)!")
-        except Exception as e_sf:
-            print(f"⚠️ [STREAMFARM] Không thể kích hoạt StreamFarming Bridge: {e_sf}")
+        # Tích hợp StreamFarming Central Host (chỉ kích hoạt khi ENABLE_STREAMFARM=1/true/yes)
+        if os.getenv("ENABLE_STREAMFARM", "0").strip().lower() in ("1", "true", "yes"):
+            try:
+                from streamfarm_bridge import register_streamfarm_bridge
+                register_streamfarm_bridge(app, bot)
+                print("🚀 [STREAMFARM] Đã tích hợp StreamFarming Central Host (/sf/ + /socket.io/)!")
+            except Exception as e_sf:
+                print(f"⚠️ [STREAMFARM] Không thể kích hoạt StreamFarming Bridge: {e_sf}")
 
         runner = web.AppRunner(app)
         await runner.setup()

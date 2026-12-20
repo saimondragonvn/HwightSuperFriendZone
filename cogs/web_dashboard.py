@@ -22,6 +22,9 @@ import asyncio
 import hashlib
 import secrets
 import math
+import sqlite3
+import string
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
@@ -29,6 +32,20 @@ from aiohttp import web
 import discord
 from discord import ui
 from discord.ext import commands
+
+from core.branch_service import (
+    get_branch_info,
+    get_products_for_scope,
+    link_guild_to_branch,
+    list_public_branches,
+    resolve_scope_key,
+    sync_products_to_json_backup,
+    unlink_guild,
+    update_branch_settings,
+    upsert_branch_group,
+)
+from core.db_migrations import run_migrations
+from core.ui_theme import VN_TZ, fmt_vnd, parse_duration_extended
 
 from core_services import (
     load_sepay_config,
@@ -661,7 +678,7 @@ function doLogin(){
     }
   } catch(e) {}
   try { localStorage.setItem('mkdash_key', v); } catch(e){}
-  window.location.href = '/dash/?key=' + encodeURIComponent(v);
+  window.location.href = '/dash/login?key=' + encodeURIComponent(v);
 }
 </script>
 </body>
@@ -790,7 +807,7 @@ async def h_login(request: web.Request):
         return web.Response(text="Quá nhiều lần thử sai, đợi 10 phút.", status=429)
     key = request.query.get("key", "")
     if key and hmac.compare_digest(key, get_secret()):
-        resp = web.HTTPFound(f"/dash/?key={key}")
+        resp = web.HTTPFound("/dash/")
         is_sec = request.url.scheme == "https" or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
         resp.set_cookie("mkdash", session_token(), max_age=7 * 86400, path="/", httponly=True, samesite="Lax", secure=is_sec)
         return resp
@@ -1075,10 +1092,9 @@ async def h_sepay_get(request: web.Request):
         },
         "secret": {
             "configured": bool(sec),
-            "masked": mask_secret(sec),
-            "raw": sec,
+            "masked": (mask_secret(sec) or "****") if sec else "",
             "source": sec_src,
-            "header_example": f"Apikey {sec}" if sec else "",
+            "header_example": f"Apikey {mask_secret(sec) or '****'}" if sec else "",
         },
         "summary": summary,
         "transactions": txs,
@@ -1134,17 +1150,31 @@ async def h_sepay_secret(request: web.Request):
         body = await request.json()
     except Exception:
         body = {}
+    cur_sec, _ = get_sepay_webhook_secret()
+    rotated = False
     if body.get("rotate"):
         sec = rotate_sepay_webhook_secret()
+        rotated = True
+    elif body.get("clear"):
+        sec = set_sepay_webhook_secret("")
     else:
-        sec = set_sepay_webhook_secret(str(body.get("secret") or "").strip())
-    return web.json_response({
+        raw_in = str(body.get("secret") or "").strip()
+        cur_masked = (mask_secret(cur_sec) or "****") if cur_sec else ""
+        # Ignore masked placeholders (e.g. **** or existing masked value) so we never clobber the live secret
+        if not raw_in or raw_in == cur_masked or set(raw_in) == {"*"} or "****" in raw_in:
+            sec = cur_sec
+        else:
+            sec = set_sepay_webhook_secret(raw_in)
+    masked = (mask_secret(sec) or "****") if sec else ""
+    payload: Dict[str, Any] = {
         "ok": True,
         "configured": bool(sec),
-        "masked": mask_secret(sec),
-        "raw": sec,
-        "header_example": f"Apikey {sec}" if sec else "",
-    })
+        "masked": masked,
+        "header_example": f"Apikey {masked}" if sec else "",
+    }
+    if rotated:
+        payload["new_secret"] = sec
+    return web.json_response(payload)
 
 
 async def h_sepay_test(request: web.Request):
@@ -1577,14 +1607,78 @@ async def h_spending_delete(request: web.Request):
     return web.json_response({"ok": True})
 
 
-# ---------- PRODUCTS CRUD API ----------
+# ---------- PRODUCTS CRUD API (SQLITE UNLIMITED + JSON BACKUP MIRROR) ----------
+_DASH_MIGRATED_DBS: set[str] = set()
+
+
+def _ensure_migrations(db_path: str) -> None:
+    if db_path in _DASH_MIGRATED_DBS:
+        return
+    try:
+        run_migrations(db_path, BASE_DIR)
+        _DASH_MIGRATED_DBS.add(db_path)
+    except Exception as e:
+        print(f"⚠️ [Dashboard] Lỗi chạy migration DB: {e}")
+
+
+def _connect_db(db_path: str) -> sqlite3.Connection:
+    _ensure_migrations(db_path)
+    conn = sqlite3.connect(db_path, timeout=20.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _resolve_catalog_scope(db_path: str, gid_raw: Any) -> str:
+    s = str(gid_raw or "").strip()
+    if s.isdigit() and int(s) > 0:
+        return resolve_scope_key(db_path, int(s), "catalog")
+    return "global"
+
+
+def _serialize_dash_product(row: Dict[str, Any]) -> Dict[str, Any]:
+    price = max(0, int(row.get("price") or 0))
+    price_display = str(row.get("price_display") or "").strip() or (fmt_vnd(price) if price > 0 else "Liên hệ")
+    stock_status = str(row.get("stock_status") or "Còn hàng").strip() or "Còn hàng"
+    warranty_display = str(row.get("warranty_display") or "").strip()
+    warranty_days = max(0, int(row.get("warranty_days") or 0))
+    renewal_cycle_days = max(0, int(row.get("renewal_cycle_days") or 0))
+    slug = str(row.get("slug") or "").strip()
+    return {
+        "db_id": int(row.get("id") or 0),
+        "id": slug,
+        "slug": slug,
+        "name": str(row.get("name") or "").strip(),
+        "category": str(row.get("category") or "Khác").strip() or "Khác",
+        "price": price,
+        "price_display": price_display,
+        "stock": stock_status,
+        "stock_status": stock_status,
+        "badge": str(row.get("badge") or "").strip(),
+        "description": str(row.get("description") or "").strip(),
+        "warranty": warranty_display,
+        "warranty_display": warranty_display,
+        "warranty_days": warranty_days,
+        "renewal_cycle_days": renewal_cycle_days,
+        "image_url": str(row.get("image_url") or "").strip(),
+        "sort_order": int(row.get("sort_order") or 0),
+    }
+
+
 async def h_products_get(request: web.Request):
-    from cogs.product_panel import load_products
-    return web.json_response({"ok": True, "products": load_products()})
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    _ensure_migrations(db_path)
+    gid_raw = request.query.get("gid", "")
+    scope_key = _resolve_catalog_scope(db_path, gid_raw)
+    rows = get_products_for_scope(db_path, scope_key, active_only=True)
+    products = [_serialize_dash_product(r) for r in rows]
+    return web.json_response({"ok": True, "scope_key": scope_key, "count": len(products), "products": products})
 
 
 async def h_products_put(request: web.Request):
-    from cogs.product_panel import save_products
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    _ensure_migrations(db_path)
     try:
         body = await request.json()
         items = body.get("products")
@@ -1593,36 +1687,836 @@ async def h_products_put(request: web.Request):
     except Exception:
         return _err("Dữ liệu không hợp lệ")
 
+    gid_raw = request.query.get("gid", "") or body.get("guild_id") or body.get("gid") or ""
+    scope_key = _resolve_catalog_scope(db_path, gid_raw)
+
     clean: List[dict] = []
-    seen_ids = set()
-    for idx, it in enumerate(items[:25]):
+    seen_slugs: set[str] = set()
+    now = int(time.time())
+
+    for idx, it in enumerate(items):
         if not isinstance(it, dict):
             continue
-        name = _clip(it.get("name"), 100)
+        name = _clip(it.get("name"), 120)
         if not name:
             continue
-        pid = re.sub(r"[^a-z0-9_-]", "", str(it.get("id") or f"sp_{idx+1}").lower())[:32] or f"sp_{idx+1}"
-        if pid in seen_ids:
-            pid = f"{pid}_{idx+1}"
-        seen_ids.add(pid)
+        raw_slug = str(it.get("slug") or it.get("id") or f"sp_{idx + 1}").strip().lower()
+        slug = re.sub(r"[^a-z0-9_-]", "", raw_slug)[:48] or f"sp_{idx + 1}"
+        if slug in seen_slugs:
+            slug = f"{slug}_{idx + 1}"
+        seen_slugs.add(slug)
         try:
             price = max(0, int(it.get("price") or 0))
         except Exception:
             price = 0
+        try:
+            warranty_days = max(0, min(3650, int(it.get("warranty_days") or 0)))
+        except Exception:
+            warranty_days = 0
+        try:
+            renewal_cycle_days = max(0, min(3650, int(it.get("renewal_cycle_days") or 0)))
+        except Exception:
+            renewal_cycle_days = 0
+        stock_status = _clip(it.get("stock_status") or it.get("stock") or "Còn hàng", 60) or "Còn hàng"
+        warranty_display = _clip(it.get("warranty_display") or it.get("warranty") or "", 120)
+        if not warranty_display and warranty_days > 0:
+            warranty_display = f"1-1 · {warranty_days} ngày"
+        price_display = _clip(it.get("price_display") or (fmt_vnd(price) if price > 0 else "Liên hệ"), 60)
+        img_raw = _clip(it.get("image_url") or "", 500)
+        if img_raw and not img_raw.startswith(("http://", "https://")):
+            img_raw = ""
+
         clean.append({
-            "id": pid,
+            "slug": slug,
             "name": name,
-            "category": _clip(it.get("category") or "Khác", 60),
+            "category": _clip(it.get("category") or "Khác", 60) or "Khác",
             "price": price,
-            "price_display": _clip(it.get("price_display") or (f"{price:,}đ".replace(",", ".") if price else "Liên hệ"), 60),
-            "stock": _clip(it.get("stock") or "Còn hàng", 60),
+            "price_display": price_display,
+            "stock_status": stock_status,
             "badge": _clip(it.get("badge") or "", 40),
-            "description": str(it.get("description") or "").strip()[:800],
-            "warranty": _clip(it.get("warranty") or "1-1", 120),
-            "image_url": _clip(it.get("image_url") or "", 500),
+            "description": str(it.get("description") or "").strip()[:1000],
+            "warranty_days": warranty_days,
+            "warranty_display": warranty_display,
+            "renewal_cycle_days": renewal_cycle_days,
+            "image_url": img_raw,
+            "sort_order": idx,
         })
-    save_products(clean)
-    return web.json_response({"ok": True, "products": clean})
+
+    try:
+        with _connect_db(db_path) as conn:
+            conn.execute("DELETE FROM products WHERE scope_key = ?", (scope_key,))
+            for p in clean:
+                conn.execute(
+                    """
+                    INSERT INTO products (
+                        scope_key, slug, name, category, price, price_display,
+                        stock_status, badge, description, warranty_days, warranty_display,
+                        renewal_cycle_days, image_url, sort_order, is_active, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        scope_key,
+                        p["slug"],
+                        p["name"],
+                        p["category"],
+                        p["price"],
+                        p["price_display"],
+                        p["stock_status"],
+                        p["badge"],
+                        p["description"],
+                        p["warranty_days"],
+                        p["warranty_display"],
+                        p["renewal_cycle_days"],
+                        p["image_url"],
+                        p["sort_order"],
+                        now,
+                    ),
+                )
+            conn.commit()
+        sync_products_to_json_backup(db_path, scope_key, BASE_DIR)
+    except Exception as e:
+        return _err(f"Lỗi lưu danh mục sản phẩm: {e}", 500)
+
+    saved_rows = get_products_for_scope(db_path, scope_key, active_only=True)
+    out_products = [_serialize_dash_product(r) for r in saved_rows]
+    return web.json_response({"ok": True, "scope_key": scope_key, "count": len(out_products), "products": out_products})
+
+
+# ---------- WARRANTIES, RENEWALS & MULTI-BRANCH ADMIN REST APIs ----------
+def _gen_code(prefix: str, conn: sqlite3.Connection, table: str, col: str) -> str:
+    date_part = datetime.now(VN_TZ).strftime("%Y%m%d")
+    alphabet = string.ascii_uppercase + string.digits
+    for _ in range(30):
+        suffix = "".join(secrets.choice(alphabet) for _ in range(4))
+        code = f"{prefix}-{date_part}-{suffix}"
+        hit = conn.execute(f"SELECT 1 FROM {table} WHERE {col} = ?", (code,)).fetchone()
+        if not hit:
+            return code
+    return f"{prefix}-{date_part}-{secrets.token_hex(3).upper()}"
+
+
+def _fmt_ts_vi(ts: int) -> str:
+    if not ts:
+        return "-"
+    try:
+        return datetime.fromtimestamp(int(ts), VN_TZ).strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        return "-"
+
+
+def _member_label(g: discord.Guild, uid: int) -> str:
+    if not uid:
+        return "-"
+    mem = g.get_member(int(uid))
+    if mem:
+        return f"{mem.display_name} (@{mem.name})"
+    return f"ID {uid}"
+
+
+def _parse_remind_csv(raw: Any) -> str:
+    s = str(raw or "3,1,0").strip()
+    nums: List[int] = []
+    for part in s.split(","):
+        p = part.strip()
+        if not p:
+            continue
+        if not p.isdigit():
+            raise ValueError("Mốc nhắc phải là danh sách số ngày cách nhau bằng dấu phẩy (VD: 3,1,0)")
+        val = int(p)
+        if 0 <= val <= 365 and val not in nums:
+            nums.append(val)
+    if not nums:
+        nums = [3, 1, 0]
+    nums.sort(reverse=True)
+    return ",".join(str(x) for x in nums)
+
+
+async def h_warranties_get(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    scope_key = resolve_scope_key(db_path, g.id, "warranties")
+    status_filter = str(request.query.get("status") or "all").strip().lower()
+    q_filter = str(request.query.get("q") or "").strip().lower()
+    now = int(time.time())
+
+    with _connect_db(db_path) as conn:
+        conn.execute(
+            "UPDATE warranties SET status = 'expired', updated_at = ? WHERE scope_key = ? AND status = 'active' AND expires_at < ?",
+            (now, scope_key, now),
+        )
+        conn.commit()
+
+        rows = conn.execute(
+            "SELECT * FROM warranties WHERE scope_key = ? ORDER BY updated_at DESC LIMIT 300",
+            (scope_key,),
+        ).fetchall()
+        claim_rows = conn.execute(
+            """
+            SELECT wc.* FROM warranty_claims wc
+            INNER JOIN warranties w ON w.warranty_code = wc.warranty_code
+            WHERE w.scope_key = ?
+            ORDER BY wc.created_at DESC
+            """,
+            (scope_key,),
+        ).fetchall()
+
+    claims_by_code: Dict[str, List[dict]] = {}
+    for cr in claim_rows:
+        cd = dict(cr)
+        cd["guild_id"] = str(cd.get("guild_id") or 0)
+        cd["user_id"] = str(cd.get("user_id") or 0)
+        cd["staff_id"] = str(cd.get("staff_id") or 0)
+        cd["ticket_channel_id"] = str(cd.get("ticket_channel_id") or 0)
+        cd["created_str"] = _fmt_ts_vi(int(cd.get("created_at") or 0))
+        cd["resolved_str"] = _fmt_ts_vi(int(cd.get("resolved_at") or 0)) if cd.get("resolved_at") else ""
+        claims_by_code.setdefault(str(cd["warranty_code"]), []).append(cd)
+
+    summary = {"total": 0, "active": 0, "processing": 0, "completed": 0, "expired": 0, "void": 0}
+    items: List[dict] = []
+    for r in rows:
+        st = str(r["status"] or "active")
+        summary["total"] += 1
+        if st in summary:
+            summary[st] += 1
+
+        if status_filter not in ("", "all") and st != status_filter:
+            continue
+        uid = int(r["user_id"] or 0)
+        uname = _member_label(g, uid)
+        code = str(r["warranty_code"])
+        prod = str(r["product_name"] or "")
+        order_code = str(r["order_code"] or "")
+        note = str(r["terms_note"] or "")
+        if q_filter:
+            hay = f"{code} {uid} {uname} {prod} {order_code} {note}".lower()
+            if q_filter not in hay:
+                continue
+        exp = int(r["expires_at"] or 0)
+        days_left = max(0, (exp - now + 86399) // 86400) if exp > now else 0
+        c_list = claims_by_code.get(code, [])
+        items.append({
+            "warranty_code": code,
+            "guild_id": str(r["guild_id"]),
+            "scope_key": str(r["scope_key"]),
+            "user_id": str(uid),
+            "user_name": uname,
+            "order_code": order_code,
+            "product_name": prod,
+            "purchased_at": int(r["purchased_at"] or 0),
+            "purchased_str": _fmt_ts_vi(int(r["purchased_at"] or 0)),
+            "duration_days": int(r["duration_days"] or 0),
+            "expires_at": exp,
+            "expires_str": _fmt_ts_vi(exp),
+            "days_left": days_left,
+            "terms_note": note,
+            "status": st,
+            "created_by": str(r["created_by"] or 0),
+            "updated_at": int(r["updated_at"] or 0),
+            "claims_count": len(c_list),
+            "claims": c_list[:10],
+        })
+
+    return web.json_response({"ok": True, "scope_key": scope_key, "summary": summary, "warranties": items})
+
+
+async def h_warranties_post(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    scope_key = resolve_scope_key(db_path, g.id, "warranties")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    uid_raw = re.sub(r"\D+", "", str(body.get("user_id") or ""))
+    if not uid_raw:
+        return _err("Thiếu User ID khách hàng")
+    uid = int(uid_raw)
+    product_name = _clip(body.get("product_name"), 140)
+    if not product_name:
+        return _err("Thiếu tên sản phẩm")
+
+    dur_sec = 0
+    if body.get("duration") and str(body.get("duration")).strip():
+        try:
+            dur_sec, _ = parse_duration_extended(str(body["duration"]).strip(), prefer_months=True)
+        except ValueError as ve:
+            return _err(str(ve))
+    else:
+        try:
+            d_days = max(1, min(3650, int(body.get("duration_days") or 30)))
+        except Exception:
+            return _err("Số ngày bảo hành không hợp lệ")
+        dur_sec = d_days * 86400
+
+    duration_days = max(1, (dur_sec + 86399) // 86400)
+    now = int(time.time())
+    expires_at = now + dur_sec
+    order_code = _clip(body.get("order_code") or "", 64)
+    terms_note = _clip(body.get("terms_note") or "", 400)
+
+    with _connect_db(db_path) as conn:
+        code = _gen_code("BH", conn, "warranties", "warranty_code")
+        conn.execute(
+            """
+            INSERT INTO warranties (
+                warranty_code, guild_id, scope_key, user_id, order_code, product_name,
+                purchased_at, duration_days, expires_at, terms_note, status, created_by, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+            """,
+            (code, g.id, scope_key, uid, order_code, product_name, now, duration_days, expires_at, terms_note, OWNER_ID, now),
+        )
+        conn.commit()
+
+    return web.json_response({
+        "ok": True,
+        "warranty": {
+            "warranty_code": code,
+            "user_id": str(uid),
+            "product_name": product_name,
+            "duration_days": duration_days,
+            "expires_at": expires_at,
+            "expires_str": _fmt_ts_vi(expires_at),
+            "status": "active",
+        },
+    })
+
+
+async def h_warranties_put(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    scope_key = resolve_scope_key(db_path, g.id, "warranties")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    code = str(request.match_info.get("code") or body.get("warranty_code") or "").strip().upper()
+    if not code:
+        return _err("Thiếu mã bảo hành")
+
+    now = int(time.time())
+    with _connect_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM warranties WHERE warranty_code = ? AND scope_key = ?",
+            (code, scope_key),
+        ).fetchone()
+        if not row:
+            return _err("Không tìm thấy phiếu bảo hành", 404)
+
+        product_name = _clip(body.get("product_name"), 140) if "product_name" in body and str(body.get("product_name") or "").strip() else row["product_name"]
+        order_code = _clip(body.get("order_code"), 64) if "order_code" in body else row["order_code"]
+        terms_note = _clip(body.get("terms_note"), 400) if "terms_note" in body else row["terms_note"]
+        status = str(body.get("status") or row["status"]).strip().lower()
+        if status not in ("active", "processing", "completed", "expired", "void"):
+            return _err("Trạng thái bảo hành không hợp lệ")
+
+        duration_days = int(row["duration_days"] or 0)
+        expires_at = int(row["expires_at"] or now)
+
+        # Extend warranty duration if requested
+        extend_sec = 0
+        if body.get("extend_duration") and str(body.get("extend_duration")).strip():
+            try:
+                extend_sec, _ = parse_duration_extended(str(body["extend_duration"]).strip(), prefer_months=True)
+            except ValueError as ve:
+                return _err(str(ve))
+        elif body.get("extend_days"):
+            try:
+                ed = int(body.get("extend_days") or 0)
+                if ed > 0:
+                    extend_sec = min(3650, ed) * 86400
+            except Exception:
+                return _err("Số ngày gia hạn không hợp lệ")
+
+        if extend_sec > 0:
+            base_ts = max(now, expires_at)
+            expires_at = base_ts + extend_sec
+            duration_days += max(1, (extend_sec + 86399) // 86400)
+            if status == "expired":
+                status = "active"
+
+        # Resolve open claim if claim_action specified
+        claim_action = str(body.get("claim_action") or "").strip().lower()
+        if claim_action in ("complete", "reject"):
+            res_text = _clip(body.get("staff_resolution") or ("Đã xử lý từ Dashboard" if claim_action == "complete" else "Từ chối từ Dashboard"), 300)
+            c_status = "completed" if claim_action == "complete" else "rejected"
+            conn.execute(
+                """
+                UPDATE warranty_claims
+                SET status = ?, staff_id = ?, staff_resolution = ?, resolved_at = ?
+                WHERE warranty_code = ? AND status = 'processing'
+                """,
+                (c_status, OWNER_ID, res_text, now, code),
+            )
+            status = "active" if expires_at > now else ("completed" if claim_action == "complete" else "expired")
+
+        conn.execute(
+            """
+            UPDATE warranties
+            SET product_name = ?, order_code = ?, terms_note = ?, status = ?,
+                duration_days = ?, expires_at = ?, updated_at = ?
+            WHERE warranty_code = ? AND scope_key = ?
+            """,
+            (product_name, order_code, terms_note, status, duration_days, expires_at, now, code, scope_key),
+        )
+        conn.commit()
+
+    return web.json_response({
+        "ok": True,
+        "warranty_code": code,
+        "status": status,
+        "duration_days": duration_days,
+        "expires_at": expires_at,
+        "expires_str": _fmt_ts_vi(expires_at),
+    })
+
+
+async def h_warranties_delete(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    scope_key = resolve_scope_key(db_path, g.id, "warranties")
+    body: Dict[str, Any] = {}
+    try:
+        if request.can_read_body:
+            body = await request.json()
+    except Exception:
+        body = {}
+
+    code = str(request.match_info.get("code") or request.query.get("code") or body.get("warranty_code") or "").strip().upper()
+    if not code:
+        return _err("Thiếu mã bảo hành cần hủy")
+    reason = _clip(body.get("reason") or request.query.get("reason") or "Đã hủy hiệu lực từ Dashboard", 200)
+    now = int(time.time())
+
+    with _connect_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT terms_note FROM warranties WHERE warranty_code = ? AND scope_key = ?",
+            (code, scope_key),
+        ).fetchone()
+        if not row:
+            return _err("Không tìm thấy phiếu bảo hành", 404)
+        old_note = str(row["terms_note"] or "").strip()
+        new_note = f"{old_note} | Hủy: {reason}".strip(" |")[:400]
+        conn.execute(
+            "UPDATE warranties SET status = 'void', terms_note = ?, updated_at = ? WHERE warranty_code = ? AND scope_key = ?",
+            (new_note, now, code, scope_key),
+        )
+        conn.execute(
+            "UPDATE warranty_claims SET status = 'rejected', staff_resolution = ?, resolved_at = ? WHERE warranty_code = ? AND status = 'processing'",
+            (f"Phiếu BH đã hủy: {reason}", now, code),
+        )
+        conn.commit()
+    return web.json_response({"ok": True, "warranty_code": code, "status": "void"})
+
+
+async def h_renewals_get(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    scope_key = resolve_scope_key(db_path, g.id, "renewals")
+    flt = str(request.query.get("filter") or "all").strip().lower()
+    q_filter = str(request.query.get("q") or "").strip().lower()
+    now = int(time.time())
+
+    with _connect_db(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM renewal_subscriptions WHERE scope_key = ? ORDER BY expires_at ASC LIMIT 300",
+            (scope_key,),
+        ).fetchall()
+        log_counts = {
+            str(r["sub_code"]): int(r["cnt"] or 0)
+            for r in conn.execute(
+                """
+                SELECT rl.sub_code, COUNT(*) AS cnt FROM renewal_logs rl
+                INNER JOIN renewal_subscriptions rs ON rs.sub_code = rl.sub_code
+                WHERE rs.scope_key = ?
+                GROUP BY rl.sub_code
+                """,
+                (scope_key,),
+            ).fetchall()
+        }
+
+    summary = {"total": 0, "active": 0, "expiring_3d": 0, "expiring_7d": 0, "expired": 0, "cancelled": 0}
+    items: List[dict] = []
+
+    for r in rows:
+        st = str(r["status"] or "active")
+        exp = int(r["expires_at"] or 0)
+        rem = exp - now
+        is_exp = st == "expired" or (st == "active" and rem < 0)
+        is_3d = st == "active" and rem <= 3 * 86400 and rem >= -86400
+        is_7d = st == "active" and rem <= 7 * 86400 and rem >= -86400
+
+        summary["total"] += 1
+        if st == "active":
+            summary["active"] += 1
+        if st == "cancelled":
+            summary["cancelled"] += 1
+        if is_exp:
+            summary["expired"] += 1
+        if is_3d:
+            summary["expiring_3d"] += 1
+        if is_7d:
+            summary["expiring_7d"] += 1
+
+        if flt == "3d" and not is_3d:
+            continue
+        if flt == "7d" and not is_7d:
+            continue
+        if flt == "expired" and not is_exp:
+            continue
+
+        uid = int(r["user_id"] or 0)
+        uname = _member_label(g, uid)
+        code = str(r["sub_code"])
+        pkg = str(r["package_name"] or "")
+        note = str(r["note"] or "")
+        if q_filter:
+            hay = f"{code} {uid} {uname} {pkg} {note}".lower()
+            if q_filter not in hay:
+                continue
+
+        try:
+            sent_ms = json.loads(r["sent_milestones_json"] or "[]")
+            if not isinstance(sent_ms, list):
+                sent_ms = []
+        except Exception:
+            sent_ms = []
+
+        days_left = (rem + 86399) // 86400 if rem >= 0 else -((-rem) // 86400)
+        items.append({
+            "sub_code": code,
+            "guild_id": str(r["guild_id"]),
+            "scope_key": str(r["scope_key"]),
+            "user_id": str(uid),
+            "user_name": uname,
+            "package_name": pkg,
+            "price": int(r["price"] or 0),
+            "cycle_days": int(r["cycle_days"] or 30),
+            "start_at": int(r["start_at"] or 0),
+            "start_str": _fmt_ts_vi(int(r["start_at"] or 0)),
+            "expires_at": exp,
+            "expires_str": _fmt_ts_vi(exp),
+            "days_left": days_left,
+            "remind_days_csv": str(r["remind_days_csv"] or "3,1,0"),
+            "sent_milestones": sent_ms,
+            "status": st,
+            "is_overdue": is_exp,
+            "fallback_channel_id": str(r["fallback_channel_id"] or 0),
+            "note": note,
+            "logs_count": log_counts.get(code, 0),
+        })
+
+    return web.json_response({"ok": True, "scope_key": scope_key, "summary": summary, "renewals": items})
+
+
+async def h_renewals_post(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    scope_key = resolve_scope_key(db_path, g.id, "renewals")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    uid_raw = re.sub(r"\D+", "", str(body.get("user_id") or ""))
+    if not uid_raw:
+        return _err("Thiếu User ID khách hàng")
+    uid = int(uid_raw)
+    package_name = _clip(body.get("package_name"), 140)
+    if not package_name:
+        return _err("Thiếu tên gói dịch vụ")
+
+    try:
+        price = max(0, int(re.sub(r"[^\d]", "", str(body.get("price") or "0")) or 0))
+    except Exception:
+        price = 0
+
+    dur_sec = 0
+    if body.get("duration") and str(body.get("duration")).strip():
+        try:
+            dur_sec, _ = parse_duration_extended(str(body["duration"]).strip(), prefer_months=True)
+        except ValueError as ve:
+            return _err(str(ve))
+        cycle_days = max(1, (dur_sec + 86399) // 86400)
+    else:
+        try:
+            cycle_days = max(1, min(3650, int(body.get("cycle_days") or 30)))
+        except Exception:
+            return _err("Chu kỳ gia hạn không hợp lệ")
+        dur_sec = cycle_days * 86400
+
+    try:
+        remind_csv = _parse_remind_csv(body.get("remind_days_csv"))
+    except ValueError as ve:
+        return _err(str(ve))
+
+    fb_raw = str(body.get("fallback_channel_id") or "0").strip()
+    fb_ch_id = int(fb_raw) if fb_raw.isdigit() else 0
+    note = _clip(body.get("note") or "", 400)
+    now = int(time.time())
+    expires_at = now + dur_sec
+
+    with _connect_db(db_path) as conn:
+        code = _gen_code("GH", conn, "renewal_subscriptions", "sub_code")
+        conn.execute(
+            """
+            INSERT INTO renewal_subscriptions (
+                sub_code, guild_id, scope_key, user_id, package_name, price, cycle_days,
+                start_at, expires_at, remind_days_csv, sent_milestones_json, status,
+                fallback_channel_id, note, created_by, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'active', ?, ?, ?, ?)
+            """,
+            (code, g.id, scope_key, uid, package_name, price, cycle_days, now, expires_at, remind_csv, fb_ch_id, note, OWNER_ID, now),
+        )
+        conn.commit()
+
+    return web.json_response({
+        "ok": True,
+        "renewal": {
+            "sub_code": code,
+            "user_id": str(uid),
+            "package_name": package_name,
+            "price": price,
+            "cycle_days": cycle_days,
+            "expires_at": expires_at,
+            "expires_str": _fmt_ts_vi(expires_at),
+            "remind_days_csv": remind_csv,
+            "status": "active",
+        },
+    })
+
+
+async def h_renewals_put(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    scope_key = resolve_scope_key(db_path, g.id, "renewals")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    code = str(request.match_info.get("code") or body.get("sub_code") or "").strip().upper()
+    if not code:
+        return _err("Thiếu mã gói gia hạn")
+
+    now = int(time.time())
+    with _connect_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM renewal_subscriptions WHERE sub_code = ? AND scope_key = ?",
+            (code, scope_key),
+        ).fetchone()
+        if not row:
+            return _err("Không tìm thấy gói đăng ký", 404)
+
+        package_name = _clip(body.get("package_name"), 140) if ("package_name" in body and str(body.get("package_name") or "").strip()) else row["package_name"]
+        price = max(0, int(body.get("price"))) if ("price" in body and str(body.get("price")).strip() != "") else int(row["price"] or 0)
+        cycle_days = max(1, min(3650, int(body.get("cycle_days")))) if ("cycle_days" in body and str(body.get("cycle_days")).strip() != "") else int(row["cycle_days"] or 30)
+        remind_csv = row["remind_days_csv"]
+        if "remind_days_csv" in body:
+            try:
+                remind_csv = _parse_remind_csv(body.get("remind_days_csv"))
+            except ValueError as ve:
+                return _err(str(ve))
+        fb_ch_id = int(row["fallback_channel_id"] or 0)
+        if "fallback_channel_id" in body:
+            fb_raw = str(body.get("fallback_channel_id") or "0").strip()
+            fb_ch_id = int(fb_raw) if fb_raw.isdigit() else 0
+        note = _clip(body.get("note"), 400) if "note" in body else row["note"]
+        status = str(body.get("status") or row["status"]).strip().lower()
+        if status not in ("active", "expired", "cancelled"):
+            return _err("Trạng thái không hợp lệ")
+
+        expires_at = int(row["expires_at"] or now)
+        sent_json = str(row["sent_milestones_json"] or "[]")
+
+        # Quick-renew: extend expiry and RESET sent_milestones_json = '[]'
+        action = str(body.get("action") or "").strip().lower()
+        if action == "renew" or body.get("renew_days") or body.get("renew_duration"):
+            add_sec = 0
+            if body.get("renew_duration") and str(body.get("renew_duration")).strip():
+                try:
+                    add_sec, _ = parse_duration_extended(str(body["renew_duration"]).strip(), prefer_months=True)
+                except ValueError as ve:
+                    return _err(str(ve))
+            else:
+                r_days = int(body.get("renew_days") or cycle_days)
+                add_sec = max(1, min(3650, r_days)) * 86400
+            expires_at = max(now, expires_at) + add_sec
+            status = "active"
+            sent_json = "[]"
+
+        conn.execute(
+            """
+            UPDATE renewal_subscriptions
+            SET package_name = ?, price = ?, cycle_days = ?, expires_at = ?,
+                remind_days_csv = ?, sent_milestones_json = ?, status = ?,
+                fallback_channel_id = ?, note = ?, updated_at = ?
+            WHERE sub_code = ? AND scope_key = ?
+            """,
+            (package_name, price, cycle_days, expires_at, remind_csv, sent_json, status, fb_ch_id, note, now, code, scope_key),
+        )
+        conn.commit()
+
+    return web.json_response({
+        "ok": True,
+        "sub_code": code,
+        "status": status,
+        "expires_at": expires_at,
+        "expires_str": _fmt_ts_vi(expires_at),
+        "sent_milestones": json.loads(sent_json),
+    })
+
+
+async def h_renewals_delete(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    scope_key = resolve_scope_key(db_path, g.id, "renewals")
+    body: Dict[str, Any] = {}
+    try:
+        if request.can_read_body:
+            body = await request.json()
+    except Exception:
+        body = {}
+
+    code = str(request.match_info.get("code") or request.query.get("code") or body.get("sub_code") or "").strip().upper()
+    if not code:
+        return _err("Thiếu mã gói gia hạn cần hủy")
+    now = int(time.time())
+
+    with _connect_db(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE renewal_subscriptions SET status = 'cancelled', updated_at = ? WHERE sub_code = ? AND scope_key = ?",
+            (now, code, scope_key),
+        )
+        if cur.rowcount == 0:
+            return _err("Không tìm thấy gói đăng ký", 404)
+        conn.commit()
+    return web.json_response({"ok": True, "sub_code": code, "status": "cancelled"})
+
+
+async def h_branch_get(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    _ensure_migrations(db_path)
+
+    info = get_branch_info(db_path, g.id)
+    safe_branch = dict(info)
+    for k in ("guild_id", "support_channel_id", "warranty_log_channel_id", "renewal_channel_id"):
+        safe_branch[k] = str(safe_branch.get(k) or 0)
+
+    groups: List[dict] = []
+    linked_guilds: List[dict] = []
+    with _connect_db(db_path) as conn:
+        for gr in conn.execute("SELECT * FROM branch_groups ORDER BY created_at DESC").fetchall():
+            groups.append(dict(gr))
+        if info.get("group_id"):
+            for lr in conn.execute(
+                "SELECT guild_id, branch_slug, branch_name, discord_invite_url, order_channel_url FROM branch_links WHERE group_id = ?",
+                (info["group_id"],),
+            ).fetchall():
+                lg_id = int(lr["guild_id"])
+                lg_obj = bot.get_guild(lg_id)
+                linked_guilds.append({
+                    "guild_id": str(lg_id),
+                    "guild_name": lg_obj.name if lg_obj else f"Server {lg_id}",
+                    "branch_slug": str(lr["branch_slug"] or ""),
+                    "branch_name": str(lr["branch_name"] or ""),
+                    "discord_invite_url": str(lr["discord_invite_url"] or ""),
+                    "order_channel_url": str(lr["order_channel_url"] or ""),
+                })
+
+    base = await get_base_url(bot)
+    slug = str(info.get("branch_slug") or f"server-{g.id}")
+    web_menu_url = f"{base}/menu/{slug}" if slug and not slug.startswith("server-") else f"{base}/"
+
+    return web.json_response({
+        "ok": True,
+        "branch": safe_branch,
+        "groups": groups,
+        "linked_guilds": linked_guilds,
+        "public_branches": list_public_branches(db_path, bot),
+        "web_menu_url": web_menu_url,
+        "web_menu_root": f"{base}/",
+    })
+
+
+async def h_branch_put(request: web.Request):
+    g = _guild(request)
+    bot = _bot(request)
+    db_path = _db_path(bot)
+    _ensure_migrations(db_path)
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("Dữ liệu không hợp lệ")
+
+    if str(body.get("action") or "").strip().lower() == "unlink":
+        unlink_guild(db_path, g.id)
+        return await h_branch_get(request)
+
+    invite_url = _clip(body.get("discord_invite_url") or "", 300)
+    order_url = _clip(body.get("order_channel_url") or "", 300)
+    if invite_url and not invite_url.startswith(("http://", "https://")):
+        return _err("Discord Invite URL phải bắt đầu bằng https:// hoặc http://")
+    if order_url and not order_url.startswith(("http://", "https://")):
+        return _err("Order Channel URL phải bắt đầu bằng https:// hoặc http://")
+
+    raw_slug = str(body.get("branch_slug") or f"server-{g.id}").strip().lower()
+    branch_slug = re.sub(r"[^a-z0-9_-]+", "-", raw_slug).strip("-")[:48] or f"server-{g.id}"
+    branch_name = _clip(body.get("branch_name") or g.name, 100) or g.name
+    group_id = re.sub(r"[^a-z0-9_-]+", "-", str(body.get("group_id") or "").strip().lower()).strip("-")[:48]
+    group_name = _clip(body.get("group_name") or group_id.upper(), 100)
+
+    try:
+        if group_id:
+            sync_flags = {
+                "sync_catalog": bool(body.get("sync_catalog", True)),
+                "sync_vip_spending": bool(body.get("sync_vip_spending", True)),
+                "sync_warranties": bool(body.get("sync_warranties", True)),
+                "sync_renewals": bool(body.get("sync_renewals", True)),
+                "sync_vouchers": bool(body.get("sync_vouchers", True)),
+                "sync_legit_counter": bool(body.get("sync_legit_counter", False)),
+            }
+            upsert_branch_group(db_path, group_id, group_name or group_id, sync_flags)
+            link_guild_to_branch(
+                db_path,
+                g.id,
+                group_id,
+                branch_slug,
+                branch_name,
+                discord_invite_url=invite_url,
+                order_channel_url=order_url,
+            )
+        else:
+            unlink_guild(db_path, g.id)
+
+        ch_updates: Dict[str, Any] = {
+            "branch_slug": branch_slug,
+            "branch_name": branch_name,
+            "discord_invite_url": invite_url,
+            "order_channel_url": order_url,
+        }
+        for ch_key in ("support_channel_id", "warranty_log_channel_id", "renewal_channel_id"):
+            if ch_key in body:
+                v_str = str(body.get(ch_key) or "0").strip()
+                ch_updates[ch_key] = int(v_str) if v_str.isdigit() else 0
+        update_branch_settings(db_path, g.id, **ch_updates)
+    except sqlite3.IntegrityError:
+        return _err(f"Slug '{branch_slug}' đã được sử dụng bởi cơ sở khác, hãy chọn slug khác!")
+    except Exception as e:
+        return _err(f"Lỗi lưu cấu hình cơ sở: {e}", 500)
+
+    return await h_branch_get(request)
 
 
 async def h_dm_link_now(request: web.Request):
@@ -2384,20 +3278,41 @@ _SAFE_CODE_ROOT_FILES = {
 }
 
 
+_SAFE_CONFIG_DEPLOY_FILES = {
+    "giveaway_config.json",
+    "ticket_panel_config.json",
+    "menus_ui_config.json",
+    "host_renewal.json",
+}
+
+
 def _is_safe_deploy_path(norm_path: str) -> bool:
-    """Chỉ cho phép cập nhật mã nguồn/HTML/template hợp lệ; tuyệt đối không động vào .env, DB hay secret."""
+    """Chỉ cho phép cập nhật mã nguồn/HTML/CSS/JS/template hợp lệ; tuyệt đối không động vào .env, DB hay secret."""
     if not norm_path or ".." in norm_path.split("/") or norm_path.startswith("/") or norm_path.endswith("/"):
+        return False
+    low = norm_path.lower()
+    if low.endswith((".db", ".sqlite", ".sqlite3", ".env")) or "/.env" in low or low.startswith(".env"):
         return False
     if norm_path in _SAFE_CODE_ROOT_FILES:
         return True
-    if norm_path == "web/dashboard.html":
-        return True
+    if norm_path.startswith("core/") and norm_path.count("/") == 1 and norm_path.endswith(".py"):
+        name = norm_path[5:-3]
+        return bool(re.match(r"^[a-zA-Z0-9_]+$", name))
     if norm_path.startswith("cogs/") and norm_path.count("/") == 1 and norm_path.endswith(".py"):
         name = norm_path[5:-3]
         return bool(re.match(r"^[a-zA-Z0-9_]+$", name))
+    if norm_path.startswith("web/") and norm_path.count("/") == 1 and norm_path.endswith(".html"):
+        name = norm_path[4:-5]
+        return bool(re.match(r"^[a-zA-Z0-9_-]+$", name))
+    if norm_path.startswith("web/assets/") and norm_path.count("/") == 2:
+        fname = norm_path[11:]
+        if fname.endswith(".css") or fname.endswith(".js"):
+            stem = fname.rsplit(".", 1)[0]
+            return bool(re.match(r"^[a-zA-Z0-9_.-]+$", stem))
+        return False
     if norm_path.startswith("config/") and norm_path.count("/") == 1:
         fname = norm_path[7:]
-        return fname.endswith(".example.json") or fname == "host_renewal.json"
+        return fname.endswith(".example.json") or fname in _SAFE_CONFIG_DEPLOY_FILES
     return False
 
 
@@ -2452,7 +3367,10 @@ async def _apply_code_zip_bytes(
 
     reloaded_cogs: List[str] = []
     reload_errors: List[str] = []
-    needs_restart = any(f in ("bot.py", "core_services.py", "main.py", "app.py") for f in updated_files)
+    needs_restart = any(
+        f in ("bot.py", "core_services.py", "main.py", "app.py") or f.startswith("core/")
+        for f in updated_files
+    )
 
     if auto_reload and not auto_restart:
         for norm in updated_files:
@@ -2963,6 +3881,22 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_get("/api/products", h_products_get)
     r.add_put("/api/products", h_products_put)
     r.add_post("/api/dm-link", h_dm_link_now)
+
+    # Warranties, Renewals & Multi-Branch / Web Menu
+    r.add_get("/api/guild/{gid}/warranties", h_warranties_get)
+    r.add_post("/api/guild/{gid}/warranties", h_warranties_post)
+    r.add_put("/api/guild/{gid}/warranties", h_warranties_put)
+    r.add_put("/api/guild/{gid}/warranties/{code}", h_warranties_put)
+    r.add_delete("/api/guild/{gid}/warranties", h_warranties_delete)
+    r.add_delete("/api/guild/{gid}/warranties/{code}", h_warranties_delete)
+    r.add_get("/api/guild/{gid}/renewals", h_renewals_get)
+    r.add_post("/api/guild/{gid}/renewals", h_renewals_post)
+    r.add_put("/api/guild/{gid}/renewals", h_renewals_put)
+    r.add_put("/api/guild/{gid}/renewals/{code}", h_renewals_put)
+    r.add_delete("/api/guild/{gid}/renewals", h_renewals_delete)
+    r.add_delete("/api/guild/{gid}/renewals/{code}", h_renewals_delete)
+    r.add_get("/api/guild/{gid}/branch", h_branch_get)
+    r.add_put("/api/guild/{gid}/branch", h_branch_put)
 
     # Host & Backup + Renewal (4 ngày) + Remote MCP Deploy
     r.add_get("/api/backup/status", h_backup_status)

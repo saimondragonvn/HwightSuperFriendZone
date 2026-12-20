@@ -1,23 +1,23 @@
 {
-  "title": "Support",
-  "description": "Chọn mục bên dưới.",
-  "color": "#1E1F22",
+  "title": "✦•┈๑⋅⋯ TRUNG TÂM HỖ TRỢ & GIAO DỊCH ⋯⋅๑┈·✦",
+  "description": "**`୧` ⋅ Chào mừng quý khách đến với gian hàng!**\n> * __**Chọn đúng nút bên dưới để mở phòng hỗ trợ riêng tư 1-1.**__\n\n• 🛒 **Mua Hàng:** Đặt mua dịch vụ, tài khoản bản quyền, Nitro / AI / Media.\n• ❓ **Hỗ Trợ / Bảo Hành:** Tư vấn gói dịch vụ, báo lỗi & bảo hành 1 đổi 1 (`/baohanh`).\n• 🔒 **An toàn 100%:** Tự động lưu HTML Transcript bảo vệ quyền lợi khách hàng.",
+  "color": "#2B2D31",
   "banner_url": "",
-  "footer": "",
+  "footer": "Uy Tín Tạo Nên Thương Hiệu • Hỗ Trợ 24/7",
   "buttons": {
     "buy": {
-      "label": "Mua",
-      "emoji": "",
-      "style": "secondary"
+      "label": "Mua Hàng",
+      "emoji": "🛒",
+      "style": "success"
     },
     "ask": {
-      "label": "Hỏi / BH",
-      "emoji": "",
-      "style": "secondary"
+      "label": "Hỗ Trợ / Bảo Hành",
+      "emoji": "❓",
+      "style": "primary"
     },
     "qr": {
-      "label": "QR",
-      "emoji": "",
+      "label": "VietQR",
+      "emoji": "💳",
       "style": "secondary"
     }
   },

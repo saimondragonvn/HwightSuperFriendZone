@@ -32,16 +32,55 @@ from discord import ui, app_commands
 # Múi giờ Việt Nam (UTC+7)
 VN_TZ = timezone(timedelta(hours=7))
 
-# ID Chủ Sở Hữu Tối Cao (Sếp Phan Gia Hoài)
-PRIMARY_BOT_OWNER_ID = 944428607642664972
+# Danh sách Chủ Sở Hữu Bot (Đọc từ ENV: BOT_OWNER_ID, CO_OWNER_ID; chỉ fallback nếu chưa set ENV)
+def _parse_env_owner_id(var_name: str) -> int:
+    raw = (os.getenv(var_name) or "").strip()
+    return int(raw) if raw.isdigit() else 0
 
-# Bảng màu chuẩn Discord
-COLOR_DANGER = 0xE74C3C
-COLOR_SUCCESS = 0x2ECC71
-COLOR_WARNING = 0xF1C40F
-COLOR_CYAN = 0x00FFFF
-COLOR_BLURPLE = 0x5865F2
-COLOR_DARK = 0x2B2D31
+
+_ENV_BOT_OWNER_ID = _parse_env_owner_id("BOT_OWNER_ID")
+_ENV_CO_OWNER_ID = _parse_env_owner_id("CO_OWNER_ID")
+BOT_OWNER_IDS: Set[int] = {uid for uid in (_ENV_BOT_OWNER_ID, _ENV_CO_OWNER_ID) if uid > 0}
+if not BOT_OWNER_IDS:
+    BOT_OWNER_IDS = {944428607642664972}
+PRIMARY_BOT_OWNER_ID: int = _ENV_BOT_OWNER_ID or next(iter(BOT_OWNER_IDS))
+
+# Mặc định KHÔNG tự thoát khi mời bot vào server/branch mới (chỉ bật khi ENV BLOCK_NON_OWNER_BOT_INVITE=1 hoặc Admin bật qua .antibot)
+DEFAULT_BLOCK_NON_OWNER_BOT_INVITE: bool = (
+    os.getenv("BLOCK_NON_OWNER_BOT_INVITE", "0").strip().lower() in ("1", "true", "yes")
+)
+
+# Bảng màu chuẩn mkbot 08.11.26 (Seamless Dark Discord)
+try:
+    from core.ui_theme import (
+        COLOR_DARK,
+        COLOR_SUCCESS,
+        COLOR_DANGER,
+        COLOR_WARNING,
+        COLOR_BRAND as COLOR_BLURPLE,
+        ornamental_title,
+        fmt_callout,
+        fmt_kv,
+    )
+except Exception:
+    COLOR_DARK = 0x2B2D31
+    COLOR_SUCCESS = 0x57F287
+    COLOR_DANGER = 0xED4245
+    COLOR_WARNING = 0xFEE75C
+    COLOR_BLURPLE = 0x5865F2
+
+    def ornamental_title(text: str) -> str:
+        return f"✦•┈๑⋅⋯ {text.strip().upper()} ⋯⋅๑┈·✦"
+
+    def fmt_callout(headline: str, subline: str = "") -> str:
+        base = f"**`୧` ⋅ {headline}**"
+        return f"{base}\n> * __**{subline}**__" if subline else base
+
+    def fmt_kv(icon: str, label: str, value: Any, code: bool = True) -> str:
+        val_str = f"`{value}`" if code else str(value)
+        return f"• {icon} **{label}:** {val_str}" if icon else f"• **{label}:** {val_str}"
+
+COLOR_CYAN = COLOR_DARK
 
 # Đường dẫn file cấu hình JSON & SQLite Database
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -70,6 +109,7 @@ _restoring_secret_channels: Set[int] = set()
 DEFAULT_CONFIG: Dict[str, Any] = {
     "security": {
         "anti_bot_add": True,
+        "block_non_owner_bot_invite": DEFAULT_BLOCK_NON_OWNER_BOT_INVITE,
         "bot_action": "kick",             # Mặc định chỉ kick bot lạ ra khỏi server
         "offender_punishment": "none",    # Không ban/hạ role/kick người thêm, chỉ báo DM cho Chủ Server
         "anti_mass_ban": True,
@@ -197,27 +237,29 @@ async def record_ticket_opened(
         log_ch = await resolve_ticket_log_channel(guild)
         if log_ch:
             open_log_embed = discord.Embed(
-                title="🪽 MỞ TICKET MỚI",
+                title=ornamental_title("MỞ TICKET MỚI"),
                 description=(
-                    f"┃ 🏷️ **Kênh Ticket:** {ticket_channel.mention} (`#{ticket_channel.name}`)\n"
-                    f"┃ 👤 **Khách hàng:** {user.mention} (`{user.id}`)\n"
-                    f"┃ ✨ **Danh mục:** `{category_name}`\n"
-                    f"┃ 💎 **Thời hạn:** `{duration_name}`\n"
-                    f"┃ 🕒 **Thời gian mở:** `{datetime.now(VN_TZ).strftime('%H:%M:%S %d/%m/%Y')}`"
+                    f"{fmt_callout('Một phiên hỗ trợ mới vừa được tạo.', f'Kênh: #{ticket_channel.name}')}\n\n"
+                    f"{fmt_kv('🏷️', 'Kênh Ticket', f'{ticket_channel.mention} (`#{ticket_channel.name}`)', code=False)}\n"
+                    f"{fmt_kv('👤', 'Khách hàng', f'{user.mention} (`{user.id}`)', code=False)}\n"
+                    f"{fmt_kv('✨', 'Danh mục', category_name)}\n"
+                    f"{fmt_kv('💎', 'Thời hạn', duration_name)}\n"
+                    f"{fmt_kv('🕒', 'Thời gian mở', datetime.now(VN_TZ).strftime('%H:%M:%S %d/%m/%Y'))}"
                 ),
-                color=COLOR_SUCCESS,
+                color=COLOR_DARK,
                 timestamp=datetime.now(VN_TZ),
             )
+            open_log_embed.set_footer(text=f"{guild.name} - Uy Tín Tạo Nên Thương Hiệu")
             await log_ch.send(embed=open_log_embed)
     except Exception as e:
         print(f"⚠️ [Ticket Open Log] {e}")
 
 
 def is_strict_guild_owner(user: discord.abc.User, guild: Optional[discord.Guild]) -> bool:
-    """Kiểm tra cứng: Chỉ duy nhất Chủ Server (guild.owner_id) hoặc Chủ Bot Tối Cao."""
+    """Kiểm tra cứng: Chỉ duy nhất Chủ Server (guild.owner_id) hoặc Bot Owner / Co-Owner."""
     if not user or not guild:
         return False
-    return user.id == guild.owner_id or user.id == PRIMARY_BOT_OWNER_ID
+    return user.id == guild.owner_id or user.id in BOT_OWNER_IDS
 
 
 # =============================================================================
@@ -380,7 +422,7 @@ async def generate_discord_html_transcript(
             font-size: 13.5px;
             color: #b5bac1;
         }
-        .meta-item strong { color: #00ffff; }
+        .meta-item strong { color: #f2f3f5; }
         .chat-container {
             padding: 20px 32px;
             max-width: 1150px;
@@ -537,7 +579,7 @@ async def generate_discord_html_transcript(
         author_disp = html.escape(m.author.display_name)
         author_tag = html.escape(f"@{m.author.name}")
         t_str = m.created_at.astimezone(VN_TZ).strftime("%d/%m/%Y %H:%M:%S")
-        is_owner_msg = (m.author.id == channel.guild.owner_id or m.author.id == PRIMARY_BOT_OWNER_ID)
+        is_owner_msg = (m.author.id == channel.guild.owner_id or m.author.id in BOT_OWNER_IDS)
         name_cls = "author-name author-owner" if is_owner_msg else "author-name"
         bot_badge_html = "<span class='bot-badge'>BOT</span>" if m.author.bot else ""
 
@@ -649,21 +691,21 @@ async def execute_ticket_close_workflow(
         now_str = datetime.now(VN_TZ).strftime("%H:%M:%S %d/%m/%Y")
 
         summary_embed = discord.Embed(
-            title="📁 LỊCH SỬ ĐÓNG TICKET (HTML TRANSCRIPT)",
+            title=ornamental_title("TICKET TRANSCRIPT"),
             description=(
-                f"Phiên hỗ trợ tại máy chủ **{guild.name}** đã hoàn tất và được đóng lại.\n\n"
-                f"┃ 🏷️ **Tên Ticket:** `#{channel.name}`\n"
-                f"┃ 👤 **Người mở:** {f'<@{opener_id}> (`{opener_id}`)' if opener_id else '`Không xác định`'}\n"
-                f"┃ 🔒 **Người đóng:** {closed_by.mention} (`{closed_by.id}`)\n"
-                f"┃ 📝 **Lý do đóng:** `{reason}`\n"
-                f"┃ 💬 **Tổng số tin nhắn:** `{msg_count}` tin nhắn\n"
-                f"┃ 🕒 **Thời gian đóng:** `{now_str}`\n\n"
-                f"📎 *Tệp `.html` đính kèm bên dưới chứa toàn bộ lịch sử trò chuyện. Hãy tải về và mở bằng trình duyệt (Chrome/Edge/Safari) để xem giao diện Discord đầy đủ!*"
+                f"{fmt_callout(f'Phiên hỗ trợ tại {guild.name} đã hoàn tất.', 'Toàn bộ lịch sử đã được lưu trữ trong tệp .html bên dưới.')}\n\n"
+                f"{fmt_kv('🏷️', 'Tên Ticket', f'#{channel.name}')}\n"
+                f"{fmt_kv('👤', 'Người mở', f'<@{opener_id}> (`{opener_id}`)' if opener_id else '`Không xác định`', code=False)}\n"
+                f"{fmt_kv('🔒', 'Người đóng', f'{closed_by.mention} (`{closed_by.id}`)', code=False)}\n"
+                f"{fmt_kv('📝', 'Lý do đóng', reason)}\n"
+                f"{fmt_kv('💬', 'Tổng số tin nhắn', f'{msg_count} tin nhắn')}\n"
+                f"{fmt_kv('🕒', 'Thời gian đóng', now_str)}\n\n"
+                f"> *Tải tệp `.html` đính kèm và mở bằng trình duyệt để xem lại đầy đủ lịch sử cuộc trò chuyện.*"
             ),
-            color=COLOR_CYAN,
+            color=COLOR_DARK,
             timestamp=datetime.now(VN_TZ),
         )
-        summary_embed.set_footer(text=f"{guild.name} • Ticket HTML Transcript System")
+        summary_embed.set_footer(text=f"{guild.name} - Uy Tín Tạo Nên Thương Hiệu • HTML Transcript")
 
         # 2. Gửi DM cho người mở Ticket (Bắt lỗi Forbidden / HTTPException an toàn)
         dm_status_text = "⚠️ Không xác định được người mở Ticket"
@@ -764,19 +806,20 @@ async def send_close_request_prompt(
     mention_target = f"<@{opener_id}>" if opener_id else "Quý khách"
 
     embed = discord.Embed(
-        title="🔔 YÊU CẦU XÁC NHẬN ĐÓNG TICKET",
+        title=ornamental_title("YÊU CẦU ĐÓNG TICKET"),
         description=(
-            f"{ requester.mention } vừa gửi yêu cầu đóng kênh Ticket này.\n\n"
-            f"┃ 👤 **Người mở Ticket:** {mention_target}\n"
-            f"┃ 📝 **Lý do đóng:** `{reason}`\n\n"
-            f"👉 Xin mời {mention_target} hoặc Quản trị viên bấm nút **`[✅ Đồng Ý Đóng]`** bên dưới để lưu lịch sử HTML Transcript và đóng kênh, hoặc bấm **`[❌ Hủy Bỏ]`** nếu vẫn cần hỗ trợ thêm!"
+            f"{fmt_callout(f'{requester.mention} gửi yêu cầu đóng phòng hỗ trợ này.', 'Vui lòng xác nhận để lưu HTML Transcript và đóng kênh.')}\n\n"
+            f"{fmt_kv('👤', 'Người mở Ticket', mention_target, code=False)}\n"
+            f"{fmt_kv('📝', 'Lý do đóng', reason)}\n\n"
+            f"• Bấm **`✅ Đồng Ý Đóng & Xuất HTML`** để hoàn tất & lưu lịch sử.\n"
+            f"• Bấm **`❌ Hủy Bỏ`** nếu bạn vẫn cần hỗ trợ thêm."
         ),
-        color=COLOR_WARNING,
+        color=COLOR_DARK,
         timestamp=datetime.now(VN_TZ),
     )
-    embed.set_footer(text=f"Yêu cầu bởi: {requester.display_name} • Persistent Close Request")
+    embed.set_footer(text=f"{channel.guild.name} - Yêu cầu bởi {requester.display_name}")
 
-    content_ping = f"🔔 {mention_target} | Vui lòng xác nhận yêu cầu đóng Ticket!"
+    content_ping = f"📩 {mention_target} | Vui lòng xác nhận yêu cầu đóng Ticket!"
     view = TicketCloseConfirmView()
 
     if interaction:
@@ -792,16 +835,17 @@ async def send_close_request_prompt(
     if log_ch:
         try:
             req_log_embed = discord.Embed(
-                title="🔔 YÊU CẦU ĐÓNG TICKET",
+                title=ornamental_title("YÊU CẦU ĐÓNG TICKET"),
                 description=(
-                    f"┃ 🏷️ **Kênh:** {channel.mention} (`#{channel.name}`)\n"
-                    f"┃ 👤 **Người yêu cầu:** {requester.mention} (`{requester.id}`)\n"
-                    f"┃ 👥 **Khách hàng:** {mention_target}\n"
-                    f"┃ 📝 **Lý do:** `{reason}`"
+                    f"{fmt_kv('🏷️', 'Kênh', f'{channel.mention} (`#{channel.name}`)', code=False)}\n"
+                    f"{fmt_kv('👤', 'Người yêu cầu', f'{requester.mention} (`{requester.id}`)', code=False)}\n"
+                    f"{fmt_kv('👥', 'Khách hàng', mention_target, code=False)}\n"
+                    f"{fmt_kv('📝', 'Lý do', reason)}"
                 ),
-                color=COLOR_WARNING,
+                color=COLOR_DARK,
                 timestamp=datetime.now(VN_TZ),
             )
+            req_log_embed.set_footer(text=f"{channel.guild.name} - Ticket Close Request")
             await log_ch.send(embed=req_log_embed)
         except Exception:
             pass
@@ -870,12 +914,12 @@ class TicketCloseConfirmView(ui.View):
                 child.disabled = True
 
         cancel_embed = discord.Embed(
-            title="🔄 ĐÃ HỦY YÊU CẦU ĐÓNG TICKET",
-            description=(
-                f"Yêu cầu đóng Ticket đã được hủy bởi {interaction.user.mention}.\n"
-                f"Kênh Ticket vẫn tiếp tục mở để hỗ trợ quý khách!"
+            title=ornamental_title("ĐÃ HỦY YÊU CẦU ĐÓNG"),
+            description=fmt_callout(
+                f"Yêu cầu đóng Ticket đã được hủy bởi {interaction.user.mention}.",
+                "Kênh Ticket vẫn tiếp tục mở để hỗ trợ quý khách!",
             ),
-            color=COLOR_SUCCESS,
+            color=COLOR_DARK,
             timestamp=datetime.now(VN_TZ),
         )
         await interaction.response.edit_message(content=None, embed=cancel_embed, view=self)
@@ -1070,10 +1114,8 @@ class SecurityTicketSecretCog(commands.Cog):
     @commands.Cog.listener()
     async def on_guild_join(self, guild: discord.Guild):
         """
-        Bảo vệ độc quyền Bot: Chặn người không phải Owner (944428607642664972) tự ý thêm Bot này vào Server lạ.
-        - Nếu Chủ Server là PRIMARY_BOT_OWNER_ID hoặc người mời (Audit Log bot_add) là PRIMARY_BOT_OWNER_ID
-          hoặc Server nằm trong danh sách allowed_guilds -> Cho phép hoạt động.
-        - Ngược lại -> Cảnh báo ngay qua DM cho Chủ Bot và tự động rời khỏi Server lạ đó!
+        Kiểm tra quyền mời Bot vào Server mới (chỉ chặn khi BLOCK_NON_OWNER_BOT_INVITE=1 hoặc bật qua .antibot).
+        Mặc định cho phép mời Bot vào Cơ sở 2 / Server mới không bị tự động rời.
         """
         cfg = load_system_config()
         allowed_guilds = [int(x) for x in cfg["security"].get("allowed_guilds", []) if str(x).isdigit()]
@@ -1089,13 +1131,15 @@ class SecurityTicketSecretCog(commands.Cog):
             pass
 
         is_authorized = (
-            guild.owner_id == PRIMARY_BOT_OWNER_ID
-            or (inviter and inviter.id == PRIMARY_BOT_OWNER_ID)
+            guild.owner_id in BOT_OWNER_IDS
+            or (inviter and inviter.id in BOT_OWNER_IDS)
             or guild.id in allowed_guilds
-            or guild.get_member(PRIMARY_BOT_OWNER_ID) is not None
+            or any(guild.get_member(oid) is not None for oid in BOT_OWNER_IDS)
         )
 
-        block_non_owner_invite = cfg["security"].get("block_non_owner_bot_invite", True)
+        block_non_owner_invite = cfg["security"].get(
+            "block_non_owner_bot_invite", DEFAULT_BLOCK_NON_OWNER_BOT_INVITE
+        )
 
         owner_user = self.bot.get_user(PRIMARY_BOT_OWNER_ID)
         if not owner_user:
@@ -1134,7 +1178,7 @@ class SecurityTicketSecretCog(commands.Cog):
     async def prefix_antibot_config(self, ctx: commands.Context, mode: str = "status"):
         """
         [Chỉ Chủ Server] Xem hoặc cấu hình chế độ Chặn Quản lý tự ý Add Bot lạ vào Server:
-        >antibot [status | on | off | ban | kick]
+        .antibot [status | on | off | ban | kick | invite_on | invite_off]
         """
         cfg = load_system_config()
         sec = cfg["security"]
@@ -1150,17 +1194,25 @@ class SecurityTicketSecretCog(commands.Cog):
             sec["anti_bot_add"] = True
             sec["bot_action"] = m
             save_system_config(cfg)
+        elif m in ("invite_on", "blockinvite_on", "lockinvite"):
+            sec["block_non_owner_bot_invite"] = True
+            save_system_config(cfg)
+        elif m in ("invite_off", "blockinvite_off", "unlockinvite"):
+            sec["block_non_owner_bot_invite"] = False
+            save_system_config(cfg)
 
+        block_invite_active = sec.get("block_non_owner_bot_invite", DEFAULT_BLOCK_NON_OWNER_BOT_INVITE)
         embed = discord.Embed(
-            title="CẤU HÌNH CHẶN NGƯỜI KHÔNG PHẢI OWNER ADD BOT",
+            title=ornamental_title("CẤU HÌNH ANTI-BOT GUARD"),
             description=(
-                f"**Chặn người không phải Chủ Server thêm Bot:** {'`Đang bật`' if sec.get('anti_bot_add', True) else '`Đang tắt`'}\n"
-                f"**Xử lý Bot vừa được thêm:** `Kick ra khỏi Server`\n"
-                f"**Xử lý người thêm:** `Không phạt / Không hạ Role (Chỉ báo trong DM Chủ Server)`\n"
-                f"**Chặn người lạ mang Bot này sang Server khác:** {'`Đang bật (Tự động thoát & báo DM)`' if sec.get('block_non_owner_bot_invite', True) else '`Đang tắt`'}\n\n"
+                f"{fmt_kv('🛡️', 'Chặn thêm Bot lạ vào Server', 'Đang bật' if sec.get('anti_bot_add', True) else 'Đang tắt')}\n"
+                f"{fmt_kv('⚡', 'Xử lý Bot vừa được thêm', 'Kick ra khỏi Server')}\n"
+                f"{fmt_kv('👤', 'Xử lý người thêm', 'Giữ nguyên Role (Chỉ báo DM Chủ Server)')}\n"
+                f"{fmt_kv('🔒', 'Chặn mời Bot sang Server lạ', 'Đang bật (Tự động thoát & báo DM)' if block_invite_active else 'Đang tắt (Cho phép đa Server)')}\n\n"
                 f"**Cách dùng:**\n"
                 f"• `.antibot on` / `.antibot off` : Bật / Tắt chặn thêm Bot lạ\n"
-                f"• `.allowserver <guild_id>` : Cho phép Bot hoạt động ở 1 Server khách hàng cụ thể"
+                f"• `.antibot invite_on` / `.antibot invite_off` : Bật / Tắt tự thoát server lạ\n"
+                f"• `.allowserver <guild_id>` : Cho phép Bot hoạt động ở 1 Server cụ thể"
             ),
             color=COLOR_DARK,
         )

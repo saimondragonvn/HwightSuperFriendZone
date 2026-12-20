@@ -2,6 +2,32 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.9.0] — 2026-12-20 10:27:35
+- **Release**: `v1.9.0 — Hop-nhat-tinh-nang-mkbot-toi-uu (2026-12-20)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.8.0`)
+- **Summary**: Hop nhat tinh nang mkbot, toi uu Ticket 3 nut (giu chuyen muc), Bao hanh, Nhac gia han, Web Menu & da co so
+- **Diff Stat**: `11 files changed, 2959 insertions(+), 938 deletions(-)`
+- **Key Files**:
+- + `.dockerignore` (added)
+- + `cogs/mk_parity.py` (added)
+- + `cogs/renewal.py` (added)
+- + `cogs/warranty.py` (added)
+- + `cogs/web_menu.py` (added)
+- + `core/` (added)
+- + `web/assets/` (added)
+- + `web/menu.html` (added)
+- ~ `README.md` (modified)
+- ~ `bot.py` (modified)
+- ~ `cogs/product_panel.py` (modified)
+- ~ `cogs/security_ticket_secret.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `config/menus_ui_config.json` (modified)
+- ~ `config/ticket_panel_config.json` (modified)
+- ~ `make_zip.ps1` (modified)
+- ~ `mcp_host_bridge.py` (modified)
+- ~ `requirements.txt` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.8.0] — 2026-12-20 10:01:51
 - **Release**: `v1.8.0 — Nang-cap-he-thong-giveaway-chuan-co (2026-12-20)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.7.1`)
