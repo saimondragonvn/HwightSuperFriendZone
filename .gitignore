@@ -30,6 +30,12 @@ store_banner.png
 
 # Build / Deploy Archives
 *.zip
+.node_runtime/
+node_modules/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+streamfarm/vps-agent/agent.config.json
 
 # [Stack: Python]
 *.py[cod]

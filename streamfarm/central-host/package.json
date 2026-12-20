@@ -1,0 +1,24 @@
+{
+  "name": "streamfarming-central-host",
+  "version": "1.0.0",
+  "description": "Central Control Plane (Discord Components V2 Bot + Express Web Admin + Socket.IO Hub + SQLite) for isolated StreamFarming VPS fleet",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node tests/integration.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "socket.io": "^4.8.4",
+    "ssh2": "^1.17.0"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^13.2.0"
+  }
+}

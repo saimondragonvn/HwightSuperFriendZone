@@ -2,6 +2,21 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.8.0] — 2026-12-20 10:01:51
+- **Release**: `v1.8.0 — Nang-cap-he-thong-giveaway-chuan-co (2026-12-20)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.7.1`)
+- **Summary**: Nang cap he thong Giveaway chuan Co so 2 (Reaction, .ga da luong, .rlga, auto-end 5s)
+- **Diff Stat**: `6 files changed, 856 insertions(+), 299 deletions(-)`
+- **Key Files**:
+- + `streamfarm/` (added)
+- + `streamfarm_bridge.py` (added)
+- ~ `.gitignore` (modified)
+- ~ `bot.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `config/giveaway_config.json` (modified)
+- ~ `core_services.py` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.7.1] — 2026-12-14 21:28:45
 - **Release**: `v1.7.1 — Rut-gon-giao-dien-info-info-sang (2026-12-14)`
 - **Level / Type**: `PATCH` / `refactor` (from `v1.7.0`)

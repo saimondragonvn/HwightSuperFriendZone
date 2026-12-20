@@ -2005,9 +2005,10 @@ async function pgChannelsHub(v){
 
       // Quick Launch
       const ch = chanSelect('0');
-      const pIn = el('input',{type:'text',placeholder:'Nitro 1 tháng'});
+      const pIn = el('input',{type:'text',placeholder:'150k OWO / Nitro 1 tháng'});
+      const cIn = el('input',{type:'number',class:'mono',min:'1',max:'10',value:'1'});
       const dIn = el('input',{type:'text',class:'mono',value:'1h'});
-      const wIn = el('input',{type:'number',class:'mono',value:'1'});
+      const wIn = el('input',{type:'number',class:'mono',min:'1',max:'50',value:'1'});
 
       // Giveaway Odds (Cơ cấu & Tăng tỉ lệ trúng theo Role / User)
       const chkOddsEn = el('input',{type:'checkbox'}); chkOddsEn.checked = oddsCfg.enabled !== false;
@@ -2106,50 +2107,59 @@ async function pgChannelsHub(v){
       [chkOddsEn, selOddsStack].forEach(x=>x.addEventListener('change', updateSim));
       drawOddsRules();
 
-      // Lowkey Studio Config
+      // Branch-2 (mkbot 08.11.26) Giveaway Studio Config
       const pvBox = el('div');
       let pvEnded = false;
+      const fEntryMode = el('select',{},
+        el('option',{value:'reaction'},'Reaction thả cảm xúc (Chuẩn Cơ sở 2)'),
+        el('option',{value:'button'},'Nút bấm Button (Cũ)')
+      );
+      fEntryMode.value = c.entry_mode || 'reaction';
+      const fContentHeader = el('input',{type:'text',value:tx.content_header ?? '# ⊹ ⋆˚࿔ G I V E A W A Y 𝜗𝜚˚⋆ ⊹',placeholder:'# ⊹ ⋆˚࿔ G I V E A W A Y 𝜗𝜚˚⋆ ⊹'});
+      const fGiftEm = makeEmojiField(em.gift||'🎁', 'Emoji Reaction / Quà', ()=>updGwPv());
       const fHeadEm = makeEmojiField(em.header||'', 'Trống = gọn', ()=>updGwPv());
-      const fTitle = el('input',{type:'text',value:tx.title||'Giveaway'});
-      const fEndTitle = el('input',{type:'text',value:tx.ended_title||'Giveaway · Kết thúc'});
+      const fTitle = el('input',{type:'text',value:tx.title||'**{prize}**'});
+      const fEndTitle = el('input',{type:'text',value:tx.ended_title||'**{prize}**'});
       const fFont = el('select',{},
-        el('option',{value:'normal'},'Bình thường (Lowkey)'),
+        el('option',{value:'normal'},'Bình thường (Chuẩn Cơ sở 2)'),
         el('option',{value:'bold_sans'},'Đậm Sans (𝗔𝗕𝗖)'),
         el('option',{value:'small_caps'},'Small Caps (ᴀʙᴄ)'),
         el('option',{value:'monospace'},'Monospace (𝚊𝚋𝚌)')
       );
       fFont.value = c.font_style || 'normal';
-      const fCol = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(c.color||'')?c.color:'#1E1F22'});
-      const fEndCol = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(c.ended_color||'')?c.ended_color:'#23A559'});
+      const fCol = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(c.color||'')?c.color:'#2B2D31'});
+      const fEndCol = el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(c.ended_color||'')?c.ended_color:'#2B2D31'});
       const fBtnLbl = el('input',{type:'text',value:tx.button_label||'Tham gia'});
-      const fBtnEm = makeEmojiField(em.button||'', 'Trống = không emoji', ()=>updGwPv());
+      const fBtnEm = makeEmojiField(em.button||'', 'Chỉ dùng khi chọn chế độ Button', ()=>updGwPv());
       const fBtnStyle = el('select',{},
-        el('option',{value:'secondary'},'Xám Lowkey (Secondary)'),
+        el('option',{value:'secondary'},'Xám (Secondary)'),
         el('option',{value:'primary'},'Xanh Discord (Primary)'),
         el('option',{value:'success'},'Xanh lá (Success)'),
         el('option',{value:'danger'},'Đỏ (Danger)')
       );
       fBtnStyle.value = c.button_style || 'secondary';
-      const fBodyTpl = el('textarea',{style:'min-height:76px',placeholder:'**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`'});
-      fBodyTpl.value = tx.body_template ?? '**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`';
-      const fEndTpl = el('textarea',{style:'min-height:66px',placeholder:'**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`'});
-      fEndTpl.value = tx.ended_template ?? '**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`';
-      const fClaim = el('input',{type:'text',value:tx.claim_note??'Mở ticket để nhận giải.'});
+      const fBodyTpl = el('textarea',{style:'min-height:76px',placeholder:'{join_emoji} Nhấn vào {gift_emoji} để tham gia\n{clock_emoji} Đếm ngược: {end_time}\n{host_emoji} Tổ chức bởi: {host}'});
+      fBodyTpl.value = tx.body_template ?? '{join_emoji} Nhấn vào {gift_emoji} để tham gia\n{clock_emoji} Đếm ngược: {end_time}\n{host_emoji} Tổ chức bởi: {host}';
+      const fEndTpl = el('textarea',{style:'min-height:76px',placeholder:'{join_emoji} **Giveaway đã kết thúc!**\n{clock_emoji} Trạng thái: **Đã kết thúc**\n{host_emoji} Tổ chức bởi: {host}\n\n{winner_emoji} **Người chiến thắng:** {winner_mentions}'});
+      fEndTpl.value = tx.ended_template ?? '{join_emoji} **Giveaway đã kết thúc!**\n{clock_emoji} Trạng thái: **Đã kết thúc**\n{host_emoji} Tổ chức bởi: {host}\n\n{winner_emoji} **Người chiến thắng:** {winner_mentions}';
+      const fClaim = el('input',{type:'text',placeholder:'Để trống = y chang Cơ sở 2',value:tx.claim_note ?? ''});
       const fBanner = el('input',{type:'text',placeholder:'https://... (tùy chọn)',value:tx.banner_url||''});
-      const fFooter = el('input',{type:'text',placeholder:'Footer ngắn (trống = gọn)',value:tx.footer||''});
+      const fFooter = el('input',{type:'text',placeholder:'Giveaway với {winners} giải • Kết thúc lúc {end_vn_time}',value:tx.footer ?? 'Giveaway với {winners} giải • Kết thúc lúc {end_vn_time}'});
 
       function collectGw(){
         return {
           ...c,
+          entry_mode: fEntryMode.value,
           font_style: fFont.value,
           color: fCol.value,
           ended_color: fEndCol.value,
           button_style: fBtnStyle.value,
-          emojis: { ...em, header: fHeadEm.get().trim(), button: fBtnEm.get().trim() },
+          emojis: { ...em, header: fHeadEm.get().trim(), gift: fGiftEm.get().trim(), button: fBtnEm.get().trim() },
           texts: {
             ...tx,
-            title: fTitle.value.trim() || 'Giveaway',
-            ended_title: fEndTitle.value.trim() || 'Giveaway · Kết thúc',
+            content_header: fContentHeader.value.trim(),
+            title: fTitle.value.trim() || '**{prize}**',
+            ended_title: fEndTitle.value.trim() || '**{prize}**',
             button_label: fBtnLbl.value.trim() || 'Tham gia',
             body_template: fBodyTpl.value.trim(),
             ended_template: fEndTpl.value.trim(),
@@ -2162,69 +2172,82 @@ async function pgChannelsHub(v){
 
       function updGwPv(){
         const cfg = collectGw();
+        const giftDisp = cfg.emojis.gift || '🎁';
         const vars = {
-          prize: pIn.value.trim() || 'Nitro 1 tháng',
+          prize: pIn.value.trim() || '150k OWO',
           winners: parseInt(wIn.value||'1',10)||1,
           host: '@admin',
           end_time: 'trong 1 giờ nữa',
-          end_date: '06/12/2026',
+          end_date: '20/12/2026',
+          end_vn_time: '21:30 ngày 20/12/2026',
           entries: 24,
           winner_mentions: '@winner',
-          claim_note: cfg.texts.claim_note
+          claim_note: cfg.texts.claim_note,
+          gift_emoji: giftDisp,
+          join_emoji: cfg.emojis.join || '🎟️',
+          clock_emoji: cfg.emojis.clock || '⏰',
+          host_emoji: cfg.emojis.host || '✨',
+          winner_emoji: cfg.emojis.winners || '🏆'
         };
         const card = el('div',{class:'pv',style:'border-left-color:'+(pvEnded?cfg.ended_color:cfg.color)});
-        const head = [cfg.emojis.header, pvEnded?cfg.texts.ended_title:cfg.texts.title].filter(Boolean).join(' ').trim();
-        if (head){ const t=el('div',{class:'t'}); richText(t, head); card.append(t); }
+        const headRaw = [cfg.emojis.header, renderTpl(pvEnded?cfg.texts.ended_title:cfg.texts.title, vars)].filter(Boolean).join(' ').trim();
+        if (headRaw){ const t=el('div',{class:'t'}); richText(t, headRaw); card.append(t); }
         const dEl = el('div',{class:'d'});
         let bodyTxt = renderTpl(pvEnded ? cfg.texts.ended_template : cfg.texts.body_template, vars);
         if (pvEnded && cfg.texts.claim_note && !cfg.texts.ended_template.includes('{claim_note}')) bodyTxt += '\n' + cfg.texts.claim_note;
         richText(dEl, bodyTxt);
         card.append(dEl);
         if (cfg.texts.banner_url && cfg.texts.banner_url.startsWith('http')) card.append(el('img',{class:'big',src:cfg.texts.banner_url}));
-        if (cfg.texts.footer) card.append(el('div',{class:'f'}, cfg.texts.footer));
-        const btnMock = el('span',{class:'d-btn '+(cfg.button_style==='secondary'?'':cfg.button_style)},
-          cfg.emojis.button ? emojiEl(cfg.emojis.button) : false,
-          cfg.texts.button_label
-        );
+        if (cfg.texts.footer) card.append(el('div',{class:'f'}, renderTpl(cfg.texts.footer, vars)));
+        const headerEl = cfg.texts.content_header ? el('div',{style:'font-weight:700;font-size:15px;margin-bottom:6px;letter-spacing:.4px'}, cfg.texts.content_header.replace(/^#+\s*/,'')) : false;
+        const entryMock = cfg.entry_mode === 'button'
+          ? el('span',{class:'d-btn '+(cfg.button_style==='secondary'?'':cfg.button_style)}, cfg.emojis.button ? emojiEl(cfg.emojis.button) : false, cfg.texts.button_label)
+          : el('span',{class:'d-btn',style:'background:#2b2d31;border:1px solid #5865f2;padding:3px 10px'}, emojiEl(giftDisp), ' 1');
         pvBox.replaceChildren(
           el('div',{class:'tabs',style:'margin-bottom:8px;padding-bottom:6px'},
             el('button',{class:!pvEnded?'active':'',type:'button',onclick:()=>{pvEnded=false;updGwPv();}},'Đang chạy'),
             el('button',{class:pvEnded?'active':'',type:'button',onclick:()=>{pvEnded=true;updGwPv();}},'Kết thúc')
           ),
+          headerEl,
           card,
-          !pvEnded ? el('div',{class:'pv-btns'}, btnMock) : false
+          !pvEnded ? el('div',{class:'pv-btns'}, entryMock) : false
         );
       }
-      [pIn, wIn, fTitle, fEndTitle, fFont, fCol, fEndCol, fBtnLbl, fBtnStyle, fBodyTpl, fEndTpl, fClaim, fBanner, fFooter].forEach(x=>x.addEventListener('input', updGwPv));
-      [fFont, fBtnStyle].forEach(x=>x.addEventListener('change', updGwPv));
+      [pIn, wIn, fContentHeader, fTitle, fEndTitle, fFont, fCol, fEndCol, fBtnLbl, fBtnStyle, fBodyTpl, fEndTpl, fClaim, fBanner, fFooter].forEach(x=>x.addEventListener('input', updGwPv));
+      [fEntryMode, fFont, fBtnStyle].forEach(x=>x.addEventListener('change', updGwPv));
       updGwPv();
 
       body.replaceChildren(el('div',{class:'grid split'},
         el('div',{},
           el('div',{class:'card'},
-            el('h2',{},'Tạo Giveaway nhanh'),
+            el('h2',{},'Tạo Giveaway nhanh (Chuẩn Cơ sở 2)'),
             el('label',{},'Kênh'), ch,
             el('div',{class:'row',style:'margin-top:8px'}, el('label',{style:'margin:0'},'Phần thưởng (hỗ trợ Emoji Server)'), makeEmojiInsertBtn(pIn)),
             pIn,
-            el('div',{class:'grid g2'}, el('div',{},el('label',{},'Thời gian (10m, 1h, 1d)'),dIn), el('div',{},el('label',{},'Số giải'),wIn)),
+            el('div',{class:'grid g3'}, el('div',{},el('label',{},'Số lượng GA (1–10)'),cIn), el('div',{},el('label',{},'Thời gian (10m, 1h, 1d)'),dIn), el('div',{},el('label',{},'Số giải'),wIn)),
             el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
               if(ch.value==='0'||!pIn.value.trim()) return toast('Nhập đủ kênh & giải',true);
               await api('/giveaway-config','PUT', collectGw());
-              await api('/giveaway/start','POST',{guild_id:S.gid,channel_id:ch.value,prize:pIn.value.trim(),duration:dIn.value.trim(),winners_count:parseInt(wIn.value||'1',10)});
-              toast('Đã đăng Giveaway');
+              await api('/giveaway/start','POST',{guild_id:S.gid,channel_id:ch.value,prize:pIn.value.trim(),duration:dIn.value.trim(),winners_count:parseInt(wIn.value||'1',10),count:parseInt(cIn.value||'1',10)||1});
+              toast('Đã đăng Giveaway chuẩn Cơ sở 2!');
             }},'Đăng Giveaway'))
           ),
           el('div',{class:'card'},
-            el('h2',{},'Giao diện Giveaway (Basic Lowkey · Tự do Text & Emoji)'),
-            el('div',{class:'grid g3'},
+            el('h2',{},'Giao diện Giveaway (Chuẩn Cơ sở 2 · Reaction & Emoji động)'),
+            el('div',{class:'grid g2'},
+              el('div',{},el('label',{},'Chế độ tham gia'), fEntryMode),
+              el('div',{},el('label',{},'Emoji Quà / Reaction'), fGiftEm.row)
+            ),
+            el('div',{style:'margin-top:8px'}, el('label',{},'Dòng Header trên Embed'), fContentHeader),
+            el('div',{class:'grid g3',style:'margin-top:8px'},
               el('div',{},el('label',{},'Icon Tiêu đề'), fHeadEm.row),
               el('div',{},el('label',{},'Tiêu đề đang chạy'), fTitle),
               el('div',{},el('label',{},'Tiêu đề kết thúc'), fEndTitle)
             ),
             el('div',{class:'grid g3'},
-              el('div',{},el('label',{},'Icon nút'), fBtnEm.row),
-              el('div',{},el('label',{},'Tên nút'), fBtnLbl),
-              el('div',{},el('label',{},'Kiểu nút'), fBtnStyle)
+              el('div',{},el('label',{},'Icon nút (Button mode)'), fBtnEm.row),
+              el('div',{},el('label',{},'Tên nút (Button mode)'), fBtnLbl),
+              el('div',{},el('label',{},'Kiểu nút (Button mode)'), fBtnStyle)
             ),
             el('div',{class:'grid g3'},
               el('div',{},el('label',{},'Kiểu Font'), fFont),
@@ -2232,19 +2255,19 @@ async function pgChannelsHub(v){
               el('div',{},el('label',{},'Màu kết thúc'), fEndCol)
             ),
             el('div',{class:'row',style:'margin-top:8px'},
-              el('label',{style:'margin:0'},'Template đang chạy ({prize} {winners} {host} {end_time} {entries})'),
+              el('label',{style:'margin:0'},'Template đang chạy ({prize} {gift_emoji} {join_emoji} {clock_emoji} {host_emoji} {end_time} {host})'),
               makeEmojiInsertBtn(fBodyTpl)
             ),
             fBodyTpl,
             el('div',{class:'row',style:'margin-top:8px'},
-              el('label',{style:'margin:0'},'Template kết thúc ({prize} {winner_mentions} {entries} {claim_note})'),
+              el('label',{style:'margin:0'},'Template kết thúc ({prize} {winner_emoji} {winner_mentions} {host})'),
               makeEmojiInsertBtn(fEndTpl)
             ),
             fEndTpl,
             el('div',{class:'grid g3'},
-              el('div',{},el('label',{},'Ghi chú nhận giải'), fClaim),
+              el('div',{},el('label',{},'Ghi chú nhận giải (tùy chọn)'), fClaim),
               el('div',{},el('label',{},'Banner URL'), fBanner),
-              el('div',{},el('label',{},'Footer'), fFooter)
+              el('div',{},el('label',{},'Footer ({winners} {end_vn_time})'), fFooter)
             ),
             el('div',{style:'margin-top:12px'}, el('button',{class:'btn',type:'button',onclick:async()=>{
               await api('/giveaway-config','PUT', collectGw());

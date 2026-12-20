@@ -337,6 +337,11 @@ def init_db():
         gw_cols = [r["name"] for r in c.execute("PRAGMA table_info(giveaways)").fetchall()]
         if "winner_ids" not in gw_cols:
             c.execute("ALTER TABLE giveaways ADD COLUMN winner_ids TEXT DEFAULT ''")
+        if "entry_mode" not in gw_cols:
+            # Existing legacy giveaways created before migration used button view
+            c.execute("ALTER TABLE giveaways ADD COLUMN entry_mode TEXT DEFAULT 'button'")
+        if "react_emoji" not in gw_cols:
+            c.execute("ALTER TABLE giveaways ADD COLUMN react_emoji TEXT DEFAULT ''")
         c.execute("""
             CREATE TABLE IF NOT EXISTS giveaway_entries (
                 message_id INTEGER,
@@ -972,6 +977,8 @@ bot.mk_helpers = {
     "save_giveaway_odds": lambda guild_id, raw: save_giveaway_odds(guild_id, raw),
     "finish_giveaway": lambda message_id: finish_giveaway(message_id),
     "build_giveaway_embed": lambda *args, **kwargs: build_giveaway_embed(*args, **kwargs),
+    "launch_giveaway_message": lambda *args, **kwargs: launch_giveaway_message(*args, **kwargs),
+    "parse_giveaway_args": lambda raw: parse_giveaway_args(raw),
     "GiveawayView": lambda guild=None: GiveawayView(guild),
     "parse_time_duration": lambda t: parse_time_duration(t),
     "parse_discord_emoji": lambda raw, guild=None: parse_discord_emoji(raw, guild),
@@ -1257,9 +1264,9 @@ DEFAULT_COMMAND_LEVELS = {
     "addlevelrole": 3, "themrolelevel": 3,
     "setlevelupchannel": 3,
     "genkey": 3, "taokey": 3,
-    "gstart": 3, "giveaway": 3,
+    "gstart": 3, "giveaway": 3, "ga": 3,
     "gend": 3,
-    "greroll": 3,
+    "greroll": 3, "rlga": 3, "reroll": 3, "quaylai": 3,
     "gboost": 4, "giveawayodds": 4, "cocauga": 4, "tilega": 4,
     "ban": 3,
     "unban": 3,
@@ -5604,33 +5611,178 @@ async def auto_check_stock_holds():
 GIVEAWAY_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "giveaway_config.json")
 
 DEFAULT_GIVEAWAY_CONFIG = {
+    "style_mode": "mkbot",
+    "entry_mode": "reaction",
     "font_style": "normal",
     "_font_style_options": "normal | bold_sans (𝗔𝗕𝗖) | small_caps (ᴀʙᴄ) | monospace (𝚊𝚋𝚌)",
-    "color": "#1E1F22",
-    "ended_color": "#23A559",
+    "color": "#2B2D31",
+    "ended_color": "#2B2D31",
     "button_style": "secondary",
     "emojis": {
         "header": "",
         "bullet": "·",
         "prize": "",
-        "winners": "",
-        "host": "",
-        "time": "",
+        "gift": "<a:gift:1514162401442791427>",
+        "join": "<:User_ID:1538452605309689976>",
+        "clock": "<a:clock:1525734822180552785>",
+        "host": "<a:aDecorate_Star:1526884229688983592>",
+        "winners": "<:user:1535343261454041098>",
+        "announce": "<a:ga:1532424897710522368>",
+        "error": "<:icon_no:1543662184335147038>",
+        "time": "<a:clock:1525734822180552785>",
         "entries": "",
         "button": "",
     },
     "texts": {
-        "title": "Giveaway",
-        "ended_title": "Giveaway · Kết thúc",
+        "content_header": "# ⊹ ⋆˚࿔ G I V E A W A Y 𝜗𝜚˚⋆ ⊹",
+        "title": "**{prize}**",
+        "ended_title": "**{prize}**",
         "reroll_title": "Giveaway · Reroll",
         "button_label": "Tham gia",
-        "body_template": "**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`",
-        "ended_template": "**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`",
-        "footer": "",
-        "claim_note": "Mở ticket để nhận giải.",
+        "body_template": "{join_emoji} Nhấn vào {gift_emoji} để tham gia\n{clock_emoji} Đếm ngược: {end_time}\n{host_emoji} Tổ chức bởi: {host}",
+        "ended_template": "{join_emoji} **Giveaway đã kết thúc!**\n{clock_emoji} Trạng thái: **Đã kết thúc**\n{host_emoji} Tổ chức bởi: {host}\n\n{winner_emoji} **Người chiến thắng:** {winner_mentions}",
+        "reroll_embed_template": "{join_emoji} **Giveaway đã kết thúc!**\n{clock_emoji} Trạng thái: **Đã kết thúc**\n{host_emoji} Tổ chức bởi: {host}\n\n{winner_emoji} **Người chiến thắng (Reroll):** {winner_mentions}",
+        "footer": "Giveaway với {winners} giải • Kết thúc lúc {end_vn_time}",
+        "claim_note": "",
         "banner_url": "",
     },
 }
+
+# Branch-2 (mkbot 08.11.26) emoji IDs with cross-guild name lookup & Unicode fallbacks
+GIVEAWAY_MKBOT_EMOJI_META: Dict[str, Tuple[int, Tuple[str, ...], str]] = {
+    "gift":     (1514162401442791427, ("gift", "giveaway", "ga"), "🎁"),
+    "join":     (1538452605309689976, ("user_id", "arrow2", "arrow", "join"), "🎟️"),
+    "clock":    (1525734822180552785, ("clock", "time", "timer"), "⏰"),
+    "host":     (1526884229688983592, ("adecorate_star", "star", "crown", "host"), "✨"),
+    "winners":  (1535343261454041098, ("user", "champion", "trophy", "winner"), "🏆"),
+    "announce": (1532424897710522368, ("ga", "tada", "party", "gift"), "🎉"),
+    "error":    (1543662184335147038, ("icon_no", "no", "cross", "error"), "❌"),
+}
+
+_FINISHING_GIVEAWAYS: set[int] = set()
+
+
+def _resolve_giveaway_emoji(guild: Optional[discord.Guild], cfg: dict, key: str) -> str:
+    """Resolve Giveaway emoji safely for multi-guild portability (Branch-2 ID -> Server match -> Unicode fallback)."""
+    em_map = (cfg or {}).get("emojis", {}) or {}
+    raw = str(em_map.get(key) or "").strip()
+    by_id, by_name = _build_emoji_registry(guild)
+    pref_id, pref_names, uni_fb = GIVEAWAY_MKBOT_EMOJI_META.get(key, (0, (), ""))
+
+    if raw and raw.lower() not in ("none", "null"):
+        m = _CUSTOM_EMOJI_TOKEN_RE.fullmatch(raw)
+        if m:
+            eid = int(m.group(3))
+            if eid in by_id:
+                rname, ranim = by_id[eid]
+                return f"<{'a' if (ranim or m.group(1)) else ''}:{rname}:{eid}>"
+            hit = by_name.get(m.group(2).lower())
+            if hit:
+                return f"<{'a' if hit[2] else ''}:{hit[0]}:{hit[1]}>"
+        elif re.fullmatch(r":([A-Za-z0-9_~-]{1,32}):", raw):
+            hit = by_name.get(raw.strip(":").lower())
+            if hit:
+                return f"<{'a' if hit[2] else ''}:{hit[0]}:{hit[1]}>"
+        elif raw.isdigit() and 15 <= len(raw) <= 25:
+            if int(raw) in by_id:
+                rname, ranim = by_id[int(raw)]
+                return f"<{'a' if ranim else ''}:{rname}:{raw}>"
+        else:
+            return raw
+
+    if pref_id and pref_id in by_id:
+        rname, ranim = by_id[pref_id]
+        return f"<{'a' if ranim else ''}:{rname}:{pref_id}>"
+
+    for pname in pref_names:
+        hit = by_name.get(pname)
+        if hit:
+            return f"<{'a' if hit[2] else ''}:{hit[0]}:{hit[1]}>"
+
+    return uni_fb
+
+
+def _resolve_giveaway_reaction_emoji(
+    guild: Optional[discord.Guild], cfg: Optional[dict] = None
+) -> Tuple[Any, str]:
+    """Return (emoji_obj_for_add_reaction, display_text_for_embed) with safe fallback."""
+    cfg_use = cfg if isinstance(cfg, dict) else load_giveaway_config()
+    disp = _resolve_giveaway_emoji(guild, cfg_use, "gift") or "🎁"
+    emoji_obj = parse_discord_emoji(disp, guild) or disp
+    return emoji_obj, disp
+
+
+def _is_matching_giveaway_reaction(
+    payload_emoji: Any,
+    stored_react_emoji: str,
+    guild: Optional[discord.Guild] = None,
+) -> bool:
+    """Check whether a raw reaction emoji matches the Giveaway's configured reaction emoji."""
+    if payload_emoji is None:
+        return False
+    p_id = getattr(payload_emoji, "id", None)
+    p_name = str(getattr(payload_emoji, "name", "") or "").strip()
+    p_str = str(payload_emoji).strip()
+
+    stored = (stored_react_emoji or "").strip()
+    if stored:
+        m = _CUSTOM_EMOJI_TOKEN_RE.fullmatch(stored)
+        if m:
+            return p_id is not None and int(p_id) == int(m.group(3))
+        if stored.isdigit() and 15 <= len(stored) <= 25:
+            return p_id is not None and int(p_id) == int(stored)
+        return p_str == stored or p_name == stored
+
+    if p_id is not None and int(p_id) == 1514162401442791427:
+        return True
+    cfg = load_giveaway_config()
+    cur_disp = _resolve_giveaway_emoji(guild, cfg, "gift")
+    m_cur = _CUSTOM_EMOJI_TOKEN_RE.fullmatch(cur_disp)
+    if m_cur and p_id is not None and int(p_id) == int(m_cur.group(3)):
+        return True
+    return p_str in (cur_disp, "🎁", "🎉") or p_name in ("🎁", "🎉")
+
+
+async def _sync_giveaway_reactions_to_db(
+    msg: Optional[discord.Message],
+    message_id: int,
+    stored_react_emoji: str,
+    guild: Optional[discord.Guild] = None,
+) -> bool:
+    """Synchronize live Discord reactions on a reaction-mode giveaway into giveaway_entries."""
+    if not msg or not getattr(msg, "reactions", None):
+        return False
+    matched_reaction = None
+    for react in msg.reactions:
+        if _is_matching_giveaway_reaction(react.emoji, stored_react_emoji, guild):
+            matched_reaction = react
+            break
+    if matched_reaction is None:
+        return False
+
+    live_user_ids: list[int] = []
+    try:
+        async for user in matched_reaction.users(limit=None):
+            if not getattr(user, "bot", False):
+                live_user_ids.append(int(user.id))
+    except Exception:
+        return False
+
+    with get_db() as conn:
+        conn.execute("DELETE FROM giveaway_entries WHERE message_id = ?", (message_id,))
+        for uid in dict.fromkeys(live_user_ids):
+            conn.execute(
+                "INSERT OR IGNORE INTO giveaway_entries (message_id, user_id) VALUES (?, ?)",
+                (message_id, uid),
+            )
+        conn.commit()
+    return True
+
+
+def _format_vn_end_time(end_ts: int) -> str:
+    """Format UNIX timestamp as 'HH:MM ngày DD/MM/YYYY' in GMT+7 (matching branch 2)."""
+    dt = datetime.fromtimestamp(int(end_ts), tz=VN_TZ)
+    return dt.strftime("%H:%M ngày %d/%m/%Y")
 
 
 def load_giveaway_config() -> dict:
@@ -5708,47 +5860,95 @@ def build_giveaway_embed(
     entries_count: int,
     is_ended: bool = False,
     winner_ids: Optional[list[int]] = None,
+    is_reroll: bool = False,
+    host_user: Optional[discord.abc.User] = None,
+    gift_emoji_override: Optional[str] = None,
 ) -> discord.Embed:
-    """Tạo Embed Giveaway Basic Lowkey, hỗ trợ Template tự do + Custom Emoji từ config/giveaway_config.json."""
+    """Tạo Embed Giveaway chuẩn Cơ sở 2 (mkbot 08.11.26) hỗ trợ đa server & tùy chỉnh qua giveaway_config.json."""
     cfg = load_giveaway_config()
     font_style = cfg.get("font_style", "normal")
-    em = cfg.get("emojis", {})
-    tx = cfg.get("texts", {})
+    em = cfg.get("emojis", {}) or {}
+    tx = cfg.get("texts", {}) or {}
     re_em = lambda s: replace_custom_emoji_shortcodes(guild, str(s or ""))
 
-    def _e(key: str) -> str:
+    def _e_raw(key: str) -> str:
         return re_em(em.get(key, "")).strip()
 
-    e_head = _e("header")
-    prize_formatted = re_em(prize)
-    raw_title = (tx.get("ended_title") or "Giveaway · Kết thúc") if is_ended else (tx.get("title") or "Giveaway")
-    styled_title = apply_giveaway_font(re_em(raw_title), font_style)
-    color_val = _parse_hex_color(cfg.get("ended_color" if is_ended else "color", "#1E1F22"), COLOR_STORE)
+    e_head = _e_raw("header")
+    e_gift = (gift_emoji_override or "").strip() or _resolve_giveaway_emoji(guild, cfg, "gift")
+    e_join = _resolve_giveaway_emoji(guild, cfg, "join")
+    e_clock = _resolve_giveaway_emoji(guild, cfg, "clock")
+    e_host = _resolve_giveaway_emoji(guild, cfg, "host")
+    e_winner = _resolve_giveaway_emoji(guild, cfg, "winners")
 
-    win_str = ", ".join(f"<@{uid}>" for uid in (winner_ids or [])) if winner_ids else "`Không có`"
+    prize_formatted = re_em(prize)
+    end_vn_time = _format_vn_end_time(end_ts)
+    win_str = (
+        ", ".join(f"<@{uid}>" for uid in (winner_ids or []))
+        if winner_ids
+        else "Không có ai tham gia!"
+    )
     claim_note = re_em(tx.get("claim_note", "")).strip()
+
     tpl_vars = {
         "prize": prize_formatted,
         "winners": winners_count,
         "host": f"<@{host_id}>",
-        "end_time": f"<t:{end_ts}:R>",
-        "end_date": f"<t:{end_ts}:F>",
+        "end_time": f"<t:{int(end_ts)}:R>",
+        "end_date": f"<t:{int(end_ts)}:F>",
+        "end_vn_time": end_vn_time,
         "entries": entries_count,
         "winner_mentions": win_str,
         "claim_note": claim_note,
-        "bullet": _e("bullet") or "·",
-        "prize_emoji": _e("prize"),
-        "winners_emoji": _e("winners"),
-        "host_emoji": _e("host"),
-        "time_emoji": _e("time"),
-        "entries_emoji": _e("entries"),
+        "bullet": _e_raw("bullet") or "·",
+        "gift_emoji": e_gift,
+        "join_emoji": e_join,
+        "clock_emoji": e_clock,
+        "host_emoji": e_host,
+        "winner_emoji": e_winner,
+        "prize_emoji": _e_raw("prize"),
+        "winners_emoji": e_winner,
+        "time_emoji": e_clock,
+        "entries_emoji": _e_raw("entries"),
     }
 
+    raw_title_tpl = (
+        (tx.get("ended_title") or "**{prize}**")
+        if is_ended
+        else (tx.get("title") or "**{prize}**")
+    )
+    rendered_title = re_em(_render_safe_template(str(raw_title_tpl), tpl_vars)).strip()
+    styled_title = apply_giveaway_font(rendered_title, font_style)
+    color_val = _parse_hex_color(
+        cfg.get("ended_color" if is_ended else "color", "#2B2D31"),
+        0x2B2D31,
+    )
+
     if not is_ended:
-        tpl = str(tx.get("body_template") or "").strip() or "**{prize}**\nGiải: `{winners}` · Host: {host}\nHết hạn: {end_time} · Tham gia: `{entries}`"
+        default_body = (
+            "{join_emoji} Nhấn vào {gift_emoji} để tham gia\n"
+            "{clock_emoji} Đếm ngược: {end_time}\n"
+            "{host_emoji} Tổ chức bởi: {host}"
+        )
+        tpl = str(tx.get("body_template") or "").strip() or default_body
+        desc = re_em(_render_safe_template(tpl, tpl_vars)).strip()
+    elif is_reroll:
+        default_reroll = (
+            "{join_emoji} **Giveaway đã kết thúc!**\n"
+            "{clock_emoji} Trạng thái: **Đã kết thúc**\n"
+            "{host_emoji} Tổ chức bởi: {host}\n\n"
+            "{winner_emoji} **Người chiến thắng (Reroll):** {winner_mentions}"
+        )
+        tpl = str(tx.get("reroll_embed_template") or "").strip() or default_reroll
         desc = re_em(_render_safe_template(tpl, tpl_vars)).strip()
     else:
-        tpl = str(tx.get("ended_template") or "").strip() or "**{prize}**\nTrúng: {winner_mentions} · Tham gia: `{entries}`"
+        default_ended = (
+            "{join_emoji} **Giveaway đã kết thúc!**\n"
+            "{clock_emoji} Trạng thái: **Đã kết thúc**\n"
+            "{host_emoji} Tổ chức bởi: {host}\n\n"
+            "{winner_emoji} **Người chiến thắng:** {winner_mentions}"
+        )
+        tpl = str(tx.get("ended_template") or "").strip() or default_ended
         desc = re_em(_render_safe_template(tpl, tpl_vars)).strip()
         if claim_note and "{claim_note}" not in tpl:
             desc = f"{desc}\n{claim_note}".strip()
@@ -5758,13 +5958,134 @@ def build_giveaway_embed(
         description=desc[:4096],
         color=color_val,
     )
-    banner_url = (tx.get("banner_url") or "").strip()
+
+    # Branch-2 Author (Guild Name + Guild Icon)
+    if guild is not None:
+        g_icon = guild.icon.url if getattr(guild, "icon", None) else None
+        embed.set_author(name=guild.name[:256], icon_url=g_icon)
+
+    # Branch-2 Thumbnail (Host Avatar)
+    resolved_host = host_user
+    if resolved_host is None and guild is not None and host_id:
+        resolved_host = guild.get_member(int(host_id))
+    if resolved_host is None and host_id:
+        try:
+            resolved_host = bot.get_user(int(host_id))
+        except Exception:
+            resolved_host = None
+    if resolved_host is not None and getattr(resolved_host, "display_avatar", None):
+        embed.set_thumbnail(url=resolved_host.display_avatar.url)
+
+    banner_url = str(tx.get("banner_url") or "").strip()
     if banner_url.startswith(("http://", "https://")):
         embed.set_image(url=banner_url)
-    footer_text = str(tx.get("footer") or "").strip()
-    if footer_text:
-        embed.set_footer(text=apply_giveaway_font(footer_text, font_style)[:2048])
+
+    # Branch-2 Footer (with Bot Avatar Icon)
+    footer_tpl = str(tx.get("footer") or "").strip()
+    if footer_tpl:
+        footer_text = re_em(_render_safe_template(footer_tpl, tpl_vars)).strip()
+        bot_icon = (
+            bot.user.display_avatar.url
+            if getattr(bot, "user", None) and getattr(bot.user, "display_avatar", None)
+            else None
+        )
+        embed.set_footer(
+            text=apply_giveaway_font(footer_text, font_style)[:2048],
+            icon_url=bot_icon,
+        )
     return embed
+
+
+async def launch_giveaway_message(
+    guild: discord.Guild,
+    channel: discord.abc.Messageable,
+    host: discord.abc.User,
+    prize: str,
+    winners_count: int,
+    duration_sec: int,
+    cfg: Optional[dict] = None,
+) -> discord.Message:
+    """Đăng một tin nhắn Giveaway chuẩn Cơ sở 2 (hỗ trợ Reaction mặc định hoặc Button), tự lưu SQLite."""
+    cfg_use = cfg if isinstance(cfg, dict) else load_giveaway_config()
+    entry_mode = str(cfg_use.get("entry_mode") or "reaction").strip().lower()
+    if entry_mode not in ("reaction", "button"):
+        entry_mode = "reaction"
+
+    now_ts = int(time.time())
+    end_ts = now_ts + int(duration_sec)
+    react_emoji_obj, react_emoji_disp = _resolve_giveaway_reaction_emoji(guild, cfg_use)
+
+    embed = build_giveaway_embed(
+        guild=guild,
+        prize=prize,
+        winners_count=winners_count,
+        host_id=host.id,
+        end_ts=end_ts,
+        entries_count=0,
+        is_ended=False,
+        host_user=host,
+        gift_emoji_override=react_emoji_disp,
+    )
+
+    content_header = replace_custom_emoji_shortcodes(
+        guild, str((cfg_use.get("texts") or {}).get("content_header") or "")
+    ).strip()
+
+    if entry_mode == "button":
+        msg = await channel.send(
+            content=content_header or None,
+            embed=embed,
+            view=GiveawayView(guild),
+        )
+        stored_react = ""
+    else:
+        msg = await channel.send(
+            content=content_header or None,
+            embed=embed,
+        )
+        stored_react = react_emoji_disp
+        try:
+            await msg.add_reaction(react_emoji_obj)
+        except Exception:
+            # Fallback safely to 🎉 if custom emoji is inaccessible on this guild
+            stored_react = "🎉"
+            try:
+                await msg.add_reaction("🎉")
+                fallback_embed = build_giveaway_embed(
+                    guild=guild,
+                    prize=prize,
+                    winners_count=winners_count,
+                    host_id=host.id,
+                    end_ts=end_ts,
+                    entries_count=0,
+                    is_ended=False,
+                    host_user=host,
+                    gift_emoji_override="🎉",
+                )
+                await msg.edit(embed=fallback_embed)
+            except Exception:
+                pass
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winners_count, end_time, is_ended, host_id, winner_ids, entry_mode, react_emoji)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, '', ?, ?)
+            """,
+            (
+                msg.id,
+                guild.id,
+                channel.id,
+                prize,
+                winners_count,
+                end_ts,
+                host.id,
+                entry_mode,
+                stored_react,
+            ),
+        )
+        conn.commit()
+    return msg
 
 
 def _parse_winner_ids_str(raw_str: str) -> list[int]:
@@ -6062,88 +6383,128 @@ def pick_weighted_giveaway_winners(
 
 
 async def finish_giveaway(message_id: int):
-    """Kết thúc giveaway, chọn người chiến thắng KHÔNG TRÙNG LẶP (áp dụng cơ cấu tỉ lệ Role/User nếu có)."""
-    with get_db() as conn:
-        gw = conn.execute("SELECT * FROM giveaways WHERE message_id = ?", (message_id,)).fetchone()
-        if not gw or gw["is_ended"]:
-            return
-        entries = conn.execute("SELECT DISTINCT user_id FROM giveaway_entries WHERE message_id = ?", (message_id,)).fetchall()
-        candidate_ids = list(dict.fromkeys(r["user_id"] for r in entries))
-        winners_count = max(1, int(gw["winners_count"] or 1))
-        num_picks = min(len(candidate_ids), winners_count)
-        guild_obj = bot.get_guild(gw["guild_id"])
-        winner_ids = (
-            pick_weighted_giveaway_winners(guild_obj, candidate_ids, num_picks, message_id=message_id)
-            if num_picks > 0
-            else []
-        )
-
-        conn.execute(
-            "UPDATE giveaways SET is_ended = 1, winner_ids = ? WHERE message_id = ?",
-            (_serialize_winner_ids(winner_ids), message_id),
-        )
-        conn.commit()
-
-    guild = bot.get_guild(gw["guild_id"])
-    if not guild:
+    """Kết thúc giveaway chuẩn Cơ sở 2: đồng bộ reaction, quay số không trùng (có .gboost), xóa reaction, sửa embed & thông báo kênh."""
+    mid = int(message_id)
+    if mid in _FINISHING_GIVEAWAYS:
         return
-    channel = guild.get_channel(gw["channel_id"])
-    if not channel:
-        return
-
+    _FINISHING_GIVEAWAYS.add(mid)
     try:
-        msg = await channel.fetch_message(message_id)
-    except Exception:
+        with get_db() as conn:
+            gw = conn.execute("SELECT * FROM giveaways WHERE message_id = ?", (mid,)).fetchone()
+            if not gw or gw["is_ended"]:
+                return
+            gw_dict = dict(gw)
+
+        guild = bot.get_guild(gw_dict["guild_id"])
+        channel = guild.get_channel(gw_dict["channel_id"]) if guild else None
+        if channel is None and guild is not None:
+            try:
+                channel = await guild.fetch_channel(gw_dict["channel_id"])
+            except Exception:
+                channel = None
+
         msg = None
+        if channel is not None:
+            try:
+                msg = await channel.fetch_message(mid)
+            except Exception:
+                msg = None
 
-    ended_embed = build_giveaway_embed(
-        guild=guild,
-        prize=gw["prize"],
-        winners_count=winners_count,
-        host_id=gw["host_id"],
-        end_ts=gw["end_time"],
-        entries_count=len(candidate_ids),
-        is_ended=True,
-        winner_ids=winner_ids,
-    )
-    if msg:
-        try:
-            await msg.edit(embed=ended_embed, view=None)
-        except Exception:
-            pass
+        entry_mode = str(gw_dict.get("entry_mode") or "button").lower()
+        react_emoji = str(gw_dict.get("react_emoji") or "")
 
-    if not winner_ids:
-        await channel.send(f"⚠️ Giveaway **{gw['prize']}** đã kết thúc nhưng không có ai tham gia.")
-        return
+        # Đồng bộ reaction trực tiếp từ Discord trước khi quay số để không sót người tham gia nếu bot vừa restart
+        if entry_mode == "reaction" and msg is not None:
+            await _sync_giveaway_reactions_to_db(msg, mid, react_emoji, guild)
 
-    cfg = load_giveaway_config()
-    em = cfg.get("emojis", {})
-    tx = cfg.get("texts", {})
-    e_head = replace_custom_emoji_shortcodes(guild, str(em.get("header", "🎉")))
-    e_prize = replace_custom_emoji_shortcodes(guild, str(em.get("prize", "🎁")))
-    e_win = replace_custom_emoji_shortcodes(guild, str(em.get("winners", "🏆")))
-    claim_note = tx.get("claim_note", "Vui lòng tạo Ticket để nhận giải.")
-    winner_mentions = ", ".join(f"<@{uid}>" for uid in winner_ids)
+        with get_db() as conn:
+            gw_recheck = conn.execute("SELECT is_ended FROM giveaways WHERE message_id = ?", (mid,)).fetchone()
+            if not gw_recheck or gw_recheck["is_ended"]:
+                return
+            entries = conn.execute(
+                "SELECT DISTINCT user_id FROM giveaway_entries WHERE message_id = ?",
+                (mid,),
+            ).fetchall()
+            candidate_ids = list(dict.fromkeys(r["user_id"] for r in entries))
+            winners_count = max(1, int(gw_dict.get("winners_count") or 1))
+            num_picks = min(len(candidate_ids), winners_count)
+            winner_ids = (
+                pick_weighted_giveaway_winners(guild, candidate_ids, num_picks, message_id=mid)
+                if num_picks > 0
+                else []
+            )
 
-    await channel.send(
-        f"{e_head} **GIVEAWAY KẾT THÚC** | {e_prize} Giải thưởng: **{replace_custom_emoji_shortcodes(guild, gw['prize'])}**\n"
-        f"{e_win} Chúc mừng ({len(winner_ids)} giải): {winner_mentions}!\n"
-        f"*{claim_note}*"
-    )
+            conn.execute(
+                "UPDATE giveaways SET is_ended = 1, winner_ids = ? WHERE message_id = ?",
+                (_serialize_winner_ids(winner_ids), mid),
+            )
+            conn.commit()
+
+        if not guild or not channel:
+            return
+
+        ended_embed = build_giveaway_embed(
+            guild=guild,
+            prize=gw_dict["prize"],
+            winners_count=winners_count,
+            host_id=gw_dict["host_id"],
+            end_ts=gw_dict["end_time"],
+            entries_count=len(candidate_ids),
+            is_ended=True,
+            winner_ids=winner_ids,
+            gift_emoji_override=react_emoji or None,
+        )
+        if msg is not None:
+            try:
+                await msg.clear_reactions()
+            except Exception:
+                pass
+            try:
+                await msg.edit(embed=ended_embed, view=None)
+            except Exception:
+                pass
+
+        cfg = load_giveaway_config()
+        tx = cfg.get("texts", {}) or {}
+        e_announce = _resolve_giveaway_emoji(guild, cfg, "announce")
+        e_err = _resolve_giveaway_emoji(guild, cfg, "error")
+        prize_disp = replace_custom_emoji_shortcodes(guild, gw_dict["prize"])
+        host_mention = f"<@{gw_dict['host_id']}>" if gw_dict.get("host_id") else "người tổ chức"
+
+        if not winner_ids:
+            await channel.send(
+                f"{e_err} **Sự kiện Giveaway `{prize_disp}` đã kết thúc nhưng không có người tham gia!**"
+            )
+            return
+
+        winner_mentions = ", ".join(f"<@{uid}>" for uid in winner_ids)
+        claim_note = replace_custom_emoji_shortcodes(guild, str(tx.get("claim_note") or "")).strip()
+        extra_note = f"\n*{claim_note}*" if claim_note else ""
+        await channel.send(
+            f"{e_announce} **Chúc mừng {winner_mentions} đã trúng giải `{prize_disp}` của {host_mention}**{extra_note}"
+        )
+    finally:
+        _FINISHING_GIVEAWAYS.discard(mid)
 
 
-@tasks.loop(seconds=30)
+@tasks.loop(seconds=5)
 async def auto_check_giveaways():
-    """Quét và tự động kết thúc giveaway khi đến hạn."""
-    now_ts = int(time.time())
-    with get_db() as conn:
-        rows = conn.execute(
-            "SELECT message_id FROM giveaways WHERE is_ended = 0 AND end_time <= ?",
-            (now_ts,),
-        ).fetchall()
+    """Quét mỗi 5 giây và tự động kết thúc giveaway khi đến hạn (giống Cơ sở 2)."""
+    try:
+        now_ts = int(time.time())
+        with get_db() as conn:
+            rows = conn.execute(
+                "SELECT message_id FROM giveaways WHERE is_ended = 0 AND end_time <= ?",
+                (now_ts,),
+            ).fetchall()
 
-    for r in rows:
-        await finish_giveaway(r["message_id"])
+        for r in rows:
+            try:
+                await finish_giveaway(r["message_id"])
+            except Exception as e:
+                print(f"⚠️ Lỗi khi tự động kết thúc giveaway {r['message_id']}: {e}")
+    except Exception as e:
+        print(f"⚠️ Lỗi vòng lặp auto_check_giveaways: {e}")
 
 
 # --- 7. TIỆN ÍCH VÍ XU & ECONOMY ---
@@ -7052,6 +7413,62 @@ async def global_command_perm_check(ctx: commands.Context):
         await ctx.reply(embed=embed, mention_author=False, delete_after=6)
         return False
     return True
+
+
+@bot.event
+async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
+    """Ghi nhận thành viên tham gia Giveaway bằng Reaction (bền bỉ sau khi restart bot, giống Cơ sở 2)."""
+    if not bot.user or payload.user_id == bot.user.id or not payload.guild_id:
+        return
+    if payload.member and getattr(payload.member, "bot", False):
+        return
+    try:
+        with get_db() as conn:
+            gw = conn.execute(
+                "SELECT message_id, guild_id, is_ended, entry_mode, react_emoji FROM giveaways WHERE message_id = ?",
+                (payload.message_id,),
+            ).fetchone()
+            if not gw or gw["is_ended"]:
+                return
+            if str(gw["entry_mode"] or "reaction").lower() != "reaction":
+                return
+            guild = bot.get_guild(payload.guild_id)
+            if not _is_matching_giveaway_reaction(payload.emoji, gw["react_emoji"] or "", guild):
+                return
+            conn.execute(
+                "INSERT OR IGNORE INTO giveaway_entries (message_id, user_id) VALUES (?, ?)",
+                (payload.message_id, payload.user_id),
+            )
+            conn.commit()
+    except Exception as e:
+        print(f"⚠️ Lỗi on_raw_reaction_add giveaway {payload.message_id}: {e}")
+
+
+@bot.event
+async def on_raw_reaction_remove(payload: discord.RawReactionActionEvent):
+    """Xóa thành viên khỏi danh sách tham gia Giveaway khi bỏ Reaction (giống Cơ sở 2)."""
+    if not bot.user or payload.user_id == bot.user.id or not payload.guild_id:
+        return
+    try:
+        with get_db() as conn:
+            gw = conn.execute(
+                "SELECT message_id, guild_id, is_ended, entry_mode, react_emoji FROM giveaways WHERE message_id = ?",
+                (payload.message_id,),
+            ).fetchone()
+            if not gw or gw["is_ended"]:
+                return
+            if str(gw["entry_mode"] or "reaction").lower() != "reaction":
+                return
+            guild = bot.get_guild(payload.guild_id)
+            if not _is_matching_giveaway_reaction(payload.emoji, gw["react_emoji"] or "", guild):
+                return
+            conn.execute(
+                "DELETE FROM giveaway_entries WHERE message_id = ? AND user_id = ?",
+                (payload.message_id, payload.user_id),
+            )
+            conn.commit()
+    except Exception as e:
+        print(f"⚠️ Lỗi on_raw_reaction_remove giveaway {payload.message_id}: {e}")
 
 
 @bot.event
@@ -9967,7 +10384,7 @@ async def cmd_clearstock(ctx: commands.Context, *, category: str = None):
     await ctx.reply(f"🗑️ Đã làm sạch **{cnt}** mặt hàng trong kho!")
 
 
-# --- 3. HỆ THỐNG GIVEAWAY TỰ ĐỘNG (>gstart, >gend, >greroll, >gconfig) ---
+# --- 3. HỆ THỐNG GIVEAWAY TỰ ĐỘNG (.ga / .gstart, .gend, .rlga / .greroll, .gconfig) ---
 def parse_time_duration(t_str: str) -> int:
     """Chuyển đổi chuỗi thời gian như 30s, 10m, 2h, 1d sang số giây."""
     m = re.match(r"^(\d+)([smhd])$", t_str.lower().strip())
@@ -9978,60 +10395,108 @@ def parse_time_duration(t_str: str) -> int:
     return val * mult[unit]
 
 
+def parse_giveaway_args(raw_args: Optional[str]) -> Tuple[int, int, int, str]:
+    """
+    Phân tích cú pháp Giveaway chuẩn Cơ sở 2:
+      - .ga <thời gian> <số người thắng> <phần thưởng>
+      - .ga <số lượng> <thời gian> <số người thắng> <phần thưởng>
+    Trả về (count, duration_seconds, winners_count, prize).
+    """
+    text = (raw_args or "").strip()
+    if not text:
+        raise ValueError("syntax")
+    tokens = text.split()
+    if len(tokens) < 3:
+        raise ValueError("syntax")
+
+    if re.fullmatch(r"\d+[smhd]", tokens[0], re.IGNORECASE):
+        count = 1
+        dur_str = tokens[0]
+        winners_str = tokens[1]
+        m = re.match(r"^\S+\s+\S+\s+([\s\S]+)$", text)
+        prize = m.group(1).strip() if m else ""
+    else:
+        if re.fullmatch(r"\d+[a-zA-Z]+", tokens[0]):
+            raise ValueError("duration_invalid")
+        if len(tokens) < 4:
+            raise ValueError("syntax")
+        count_str = tokens[0]
+        dur_str = tokens[1]
+        winners_str = tokens[2]
+        m = re.match(r"^\S+\s+\S+\s+\S+\s+([\s\S]+)$", text)
+        prize = m.group(1).strip() if m else ""
+        if not count_str.isdigit():
+            raise ValueError("count_invalid")
+        count = int(count_str)
+
+    if not re.fullmatch(r"\d+[smhd]", dur_str, re.IGNORECASE):
+        raise ValueError("duration_invalid")
+    dur_sec = parse_time_duration(dur_str)
+    if dur_sec <= 0:
+        raise ValueError("duration_invalid")
+
+    if not winners_str.isdigit():
+        raise ValueError("winners_invalid")
+    winners = int(winners_str)
+
+    if count <= 0 or count > 10:
+        raise ValueError("count_range")
+    if winners <= 0 or winners > 50:
+        raise ValueError("winners_range")
+    if not prize:
+        raise ValueError("syntax")
+
+    return count, dur_sec, winners, prize
+
+
 @bot.command(name="gstart", aliases=["giveaway", "ga"])
 @commands.has_permissions(manage_messages=True)
-async def cmd_gstart(ctx: commands.Context, duration_str: str = None, winners_count: int = 1, *, prize: str = None):
+async def cmd_gstart(ctx: commands.Context, *, raw_args: str = None):
     """
-    Tổ chức Giveaway đơn giản, tự động đọc Font & Emoji từ config/giveaway_config.json:
-      .gstart <thời_gian> <số_giải> <phần_thưởng>
-      Ví dụ: .gstart 10m 1 Acc Minecraft Full Mail
-             .gstart 1h 3 Nitro Boost 1 Tháng
+    Tổ chức Giveaway giống Cơ sở 2 (hỗ trợ tạo nhiều GA liên tiếp, tham gia bằng Reaction):
+      .ga [số lượng] <thời gian> <số người thắng> <phần thưởng>
+      Ví dụ: .ga 10m 1 150k OWO
+             .ga 3 1d 2 Acc Netflix
     """
-    if not duration_str or not prize:
-        return await ctx.reply(
-            "📌 **Cú pháp tạo Giveaway:**\n"
-            "• `.gstart <thời_gian> <số_giải> <phần_thưởng>`\n"
-            "• Ví dụ: `.gstart 30m 2 Nitro Boost 1 Tháng`\n"
-            "• Tùy chỉnh Font / Emoji / Màu: sửa file `config/giveaway_config.json` hoặc gõ `.gconfig`"
-        )
+    cfg = load_giveaway_config()
+    e_err = _resolve_giveaway_emoji(ctx.guild, cfg, "error")
 
     try:
-        dur_sec = parse_time_duration(duration_str)
-    except ValueError:
-        return await ctx.reply("⚠️ Định dạng thời gian không hợp lệ! Hãy dùng: `30s`, `10m`, `2h`, `1d`...")
+        count, dur_sec, winners_count, prize = parse_giveaway_args(raw_args)
+    except ValueError as err:
+        code = str(err)
+        if code == "duration_invalid":
+            return await ctx.channel.send(
+                f"{e_err} Định dạng thời gian không hợp lệ! Ví dụ đúng: `30s`, `10m`, `2h`, `1d`..."
+            )
+        if code in ("count_invalid", "count_range"):
+            return await ctx.channel.send(
+                f"{e_err} Số lượng Giveaway phải là số nguyên từ `1` đến `10`!"
+            )
+        if code in ("winners_invalid", "winners_range"):
+            return await ctx.channel.send(
+                f"{e_err} Số người thắng phải là số nguyên từ `1` đến `50`!"
+            )
+        return await ctx.channel.send(
+            f"{e_err} Cú pháp sai! Vui lòng nhập: `.ga [số lượng] <thời gian> <số người thắng> <phần thưởng>`\n"
+            f"*Ví dụ: .ga 10m 1 150k OWO* hoặc *.ga 3 1d 2 Acc Netflix*"
+        )
 
-    if winners_count <= 0 or winners_count > 50:
-        return await ctx.reply("⚠️ Số người trúng giải phải từ `1` đến `50`!")
+    for _ in range(count):
+        await launch_giveaway_message(
+            guild=ctx.guild,
+            channel=ctx.channel,
+            host=ctx.author,
+            prize=prize,
+            winners_count=winners_count,
+            duration_sec=dur_sec,
+            cfg=cfg,
+        )
 
     try:
         await ctx.message.delete()
     except Exception:
         pass
-
-    now_ts = int(time.time())
-    end_ts = now_ts + dur_sec
-
-    embed = build_giveaway_embed(
-        guild=ctx.guild,
-        prize=prize,
-        winners_count=winners_count,
-        host_id=ctx.author.id,
-        end_ts=end_ts,
-        entries_count=0,
-        is_ended=False,
-    )
-
-    msg = await ctx.channel.send(embed=embed, view=GiveawayView(ctx.guild))
-
-    with get_db() as conn:
-        conn.execute(
-            """
-            INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winners_count, end_time, is_ended, host_id, winner_ids)
-            VALUES (?, ?, ?, ?, ?, ?, 0, ?, '')
-            """,
-            (msg.id, ctx.guild.id, ctx.channel.id, prize, winners_count, end_ts, ctx.author.id),
-        )
-        conn.commit()
 
 
 @bot.command(name="gend")
@@ -10060,25 +10525,29 @@ async def cmd_gend(ctx: commands.Context, message_id: Optional[int] = None):
     await ctx.reply(f"✅ Đã kết thúc sớm Giveaway `{gw['message_id']}`!", delete_after=6)
 
 
-@bot.command(name="greroll", aliases=["reroll", "quaylai"])
+@bot.command(name="greroll", aliases=["rlga", "reroll", "quaylai"])
 @commands.has_permissions(manage_messages=True)
 async def cmd_greroll(ctx: commands.Context, arg1: Optional[int] = None, arg2: Optional[int] = None):
     """
-    Reroll (quay lại) người trúng giải theo số lượng tùy chọn & KHÔNG BAO GIỜ TRÙNG người đã trúng ở lần Giveaway đó!
-    Hỗ trợ 3 cách gọi tiện lợi:
-      1. `.greroll <message_id> [số_lượng]` (VD: `.greroll 123456789012345678 2`)
-      2. Reply vào tin nhắn Giveaway rồi gõ `.greroll [số_lượng]` (VD: `.greroll 3` hoặc `.greroll`)
-      3. Gõ trực tiếp `.greroll [số_lượng]` trong kênh vừa kết thúc Giveaway (VD: `.greroll 2`)
+    Reroll (quay lại) Giveaway chuẩn Cơ sở 2 & chống trùng người đã trúng:
+      1. `.rlga <message_id> [số_lượng]` (mặc định quay đúng số giải gốc nếu bỏ trống số_lượng)
+      2. Reply vào tin nhắn Giveaway rồi gõ `.rlga [số_lượng]`
+      3. Gõ `.rlga [số_lượng]` trong kênh vừa kết thúc Giveaway
     """
+    cfg = load_giveaway_config()
+    e_err = _resolve_giveaway_emoji(ctx.guild, cfg, "error")
+    e_announce = _resolve_giveaway_emoji(ctx.guild, cfg, "announce")
+
     target_mid: Optional[int] = None
-    reroll_count: int = 1
+    explicit_count: Optional[int] = None
 
     if arg1 is not None and arg1 > 100000000000000:
         target_mid = arg1
-        reroll_count = max(1, min(50, int(arg2 or 1)))
+        if arg2 is not None:
+            explicit_count = max(1, min(50, int(arg2)))
     else:
         if arg1 is not None:
-            reroll_count = max(1, min(50, int(arg1)))
+            explicit_count = max(1, min(50, int(arg1)))
         if ctx.message.reference:
             target_mid = ctx.message.reference.message_id
 
@@ -10092,27 +10561,31 @@ async def cmd_greroll(ctx: commands.Context, arg1: Optional[int] = None, arg2: O
             ).fetchone()
 
         if not gw:
-            return await ctx.reply(
-                "⚠️ Không tìm thấy Giveaway đã kết thúc để Reroll!\n"
-                "👉 Cú pháp: `.greroll <message_id> [số_lượng]` hoặc **Reply vào tin nhắn Giveaway** rồi gõ `.greroll [số_lượng]`."
+            return await ctx.channel.send(
+                f"{e_err} Không tìm thấy dữ liệu giveaway để reroll! Ví dụ: `.rlga 123456789012345678` hoặc Reply vào tin nhắn Giveaway."
             )
 
-        mid = gw["message_id"]
-        entries = conn.execute("SELECT DISTINCT user_id FROM giveaway_entries WHERE message_id = ?", (mid,)).fetchall()
+        gw_dict = dict(gw)
+        mid = gw_dict["message_id"]
+        entries = conn.execute(
+            "SELECT DISTINCT user_id FROM giveaway_entries WHERE message_id = ?",
+            (mid,),
+        ).fetchall()
 
     if not entries:
-        return await ctx.reply("⚠️ Giveaway này không có người tham gia nào.")
+        return await ctx.channel.send(
+            f"{e_err} Không có thành viên nào tham gia giveaway này để reroll!"
+        )
 
     all_participants = list(dict.fromkeys(r["user_id"] for r in entries))
-    already_won_ids = _parse_winner_ids_str(gw["winner_ids"] if "winner_ids" in gw.keys() else "")
+    already_won_ids = _parse_winner_ids_str(gw_dict.get("winner_ids") or "")
+    reroll_count = explicit_count if explicit_count is not None else max(1, int(gw_dict.get("winners_count") or 1))
 
-    # Lọc bỏ toàn bộ những người ĐÃ TRÚNG ở lần Giveaway này (cả giải đầu lẫn các lần reroll trước)
+    # Lọc bỏ những người đã trúng để tránh trùng lặp
     eligible_ids = [uid for uid in all_participants if uid not in already_won_ids]
-
     if not eligible_ids:
-        return await ctx.reply(
-            f"⚠️ Tất cả **{len(all_participants)}** người tham gia trong Giveaway này đều đã trúng giải trước đó "
-            f"(Không còn người mới chưa trúng để Reroll tránh trùng lặp)!"
+        return await ctx.channel.send(
+            f"{e_err} Tất cả **{len(all_participants)}** thành viên tham gia giveaway này đều đã trúng giải trước đó!"
         )
 
     pick_count = min(reroll_count, len(eligible_ids))
@@ -10126,36 +10599,37 @@ async def cmd_greroll(ctx: commands.Context, arg1: Optional[int] = None, arg2: O
         )
         conn.commit()
 
-    cfg = load_giveaway_config()
-    font_style = cfg.get("font_style", "normal")
-    em = cfg.get("emojis", {})
-    tx = cfg.get("texts", {})
-    e_head = replace_custom_emoji_shortcodes(ctx.guild, str(em.get("header", "🎉")))
-    e_bul = replace_custom_emoji_shortcodes(ctx.guild, str(em.get("bullet", "•")))
-    e_prize = replace_custom_emoji_shortcodes(ctx.guild, str(em.get("prize", "🎁")))
-    e_win = replace_custom_emoji_shortcodes(ctx.guild, str(em.get("winners", "🏆")))
-    claim_note = tx.get("claim_note", "Vui lòng tạo Ticket để nhận giải.")
-    reroll_title = apply_giveaway_font(tx.get("reroll_title", "REROLL GIVEAWAY"), font_style)
-    color_val = _parse_hex_color(cfg.get("ended_color", "#57F287"), COLOR_STORE)
+    # Cập nhật trực tiếp Embed của tin nhắn Giveaway gốc (giống Cơ sở 2)
+    target_channel = ctx.guild.get_channel(gw_dict["channel_id"]) or ctx.channel
+    try:
+        orig_msg = await target_channel.fetch_message(mid)
+    except Exception:
+        orig_msg = None
+
+    if orig_msg is not None:
+        reroll_embed = build_giveaway_embed(
+            guild=ctx.guild,
+            prize=gw_dict["prize"],
+            winners_count=max(1, int(gw_dict.get("winners_count") or 1)),
+            host_id=gw_dict["host_id"],
+            end_ts=gw_dict["end_time"],
+            entries_count=len(all_participants),
+            is_ended=True,
+            winner_ids=new_winners,
+            is_reroll=True,
+            gift_emoji_override=(gw_dict.get("react_emoji") or None),
+        )
+        try:
+            await orig_msg.edit(embed=reroll_embed)
+        except Exception:
+            pass
 
     winner_mentions = ", ".join(f"<@{uid}>" for uid in new_winners)
-    note_short = (
-        f"\n*(Lưu ý: Bạn yêu cầu quay `{reroll_count}` người nhưng chỉ còn `{pick_count}` người chưa từng trúng)*"
-        if pick_count < reroll_count
-        else ""
+    prize_disp = replace_custom_emoji_shortcodes(ctx.guild, gw_dict["prize"])
+    host_mention = f"<@{gw_dict['host_id']}>" if gw_dict.get("host_id") else "người tổ chức"
+    await target_channel.send(
+        f"{e_announce} **[REROLL] Chúc mừng {winner_mentions} đã trúng giải `{prize_disp}` của {host_mention}**"
     )
-
-    embed = discord.Embed(
-        title=f"{e_head} {reroll_title}",
-        description=(
-            f"{e_bul} {e_prize} **Phần thưởng:** **{replace_custom_emoji_shortcodes(ctx.guild, gw['prize'])}**\n"
-            f"{e_bul} {e_win} **Người trúng mới ({pick_count} người):** {winner_mentions}{note_short}\n\n"
-            f"*{claim_note}*"
-        ),
-        color=color_val,
-        timestamp=datetime.now(VN_TZ),
-    )
-    await ctx.send(content=f"{e_head} Reroll chúc mừng {winner_mentions}!", embed=embed)
 
 @bot.command(name="gboost", aliases=["giveawayodds", "cocauga", "tilega"])
 async def cmd_gboost(ctx: commands.Context, action: str = "list", target: str = "", percent: str = "", mode: str = "boost"):
@@ -10244,41 +10718,56 @@ async def cmd_gboost(ctx: commands.Context, action: str = "list", target: str = 
 @commands.has_permissions(administrator=True)
 async def cmd_gconfig(ctx: commands.Context, key: str = None, *, value: str = None):
     """
-    Xem hoặc chỉnh nhanh cấu hình Font / Emoji / Màu của Giveaway (Lưu vào config/giveaway_config.json):
+    Xem hoặc chỉnh nhanh cấu hình Giveaway (Lưu vào config/giveaway_config.json):
       .gconfig                         -> Xem toàn bộ cấu hình hiện tại
+      .gconfig mode <reaction|button>
+      .gconfig header <dòng_chữ_trên_embed_hoặc_off>
       .gconfig font <normal|bold_sans|small_caps|monospace>
-      .gconfig emoji <header|prize|winners|host|time|entries|button|bullet> <emoji>
+      .gconfig emoji <gift|join|clock|host|winners|announce|error|header|button|bullet> <emoji>
       .gconfig color <#MãMàu>
       .gconfig banner <link_ảnh_hoặc_off>
     """
     cfg = load_giveaway_config()
     if not key:
-        em = cfg.get("emojis", {})
         tx = cfg.get("texts", {})
         embed = discord.Embed(
-            title="⚙️ CẤU HÌNH GIVEAWAY (`config/giveaway_config.json`)",
+            title="⚙️ CẤU HÌNH GIVEAWAY (Chuẩn Cơ Sở 2)",
             description=(
-                f"Bạn có thể mở file **`config/giveaway_config.json`** để sửa trực tiếp hoặc dùng lệnh nhanh bên dưới:\n\n"
+                f"• **Chế độ tham gia (`entry_mode`):** `{cfg.get('entry_mode', 'reaction')}` *(reaction / button)*\n"
+                f"• **Header trên Embed:** `{tx.get('content_header') or 'Tắt'}`\n"
                 f"• **Font chữ (`font_style`):** `{cfg.get('font_style', 'normal')}`\n"
-                f"  *(Các kiểu hỗ trợ: `normal`, `bold_sans` 𝗔𝗕𝗖, `small_caps` ᴀʙᴄ, `monospace` 𝚊𝚋𝚌)*\n"
                 f"• **Màu sắc (`color` / `ended_color`):** `{cfg.get('color')}` / `{cfg.get('ended_color')}`\n"
-                f"• **Bộ Emoji hiện tại:**\n"
-                f"  `header`: {em.get('header')} | `prize`: {em.get('prize')} | `winners`: {em.get('winners')} | "
-                f"`host`: {em.get('host')} | `time`: {em.get('time')} | `entries`: {em.get('entries')} | `button`: {em.get('button')}\n"
-                f"• **Banner:** `{tx.get('banner_url') or ' Tắt '}`\n\n"
+                f"• **Bộ Emoji đang dùng tại server này:**\n"
+                f"  `gift`: {_resolve_giveaway_emoji(ctx.guild, cfg, 'gift')} | `join`: {_resolve_giveaway_emoji(ctx.guild, cfg, 'join')} | "
+                f"`clock`: {_resolve_giveaway_emoji(ctx.guild, cfg, 'clock')} | `host`: {_resolve_giveaway_emoji(ctx.guild, cfg, 'host')}\n"
+                f"  `winners`: {_resolve_giveaway_emoji(ctx.guild, cfg, 'winners')} | `announce`: {_resolve_giveaway_emoji(ctx.guild, cfg, 'announce')} | "
+                f"`error`: {_resolve_giveaway_emoji(ctx.guild, cfg, 'error')}\n"
+                f"• **Banner:** `{tx.get('banner_url') or 'Tắt'}`\n\n"
                 f"📌 **Lệnh chỉnh nhanh:**\n"
-                f"• `.gconfig font bold_sans`\n"
-                f"• `.gconfig emoji header :ten_emoji_server:`\n"
-                f"• `.gconfig emoji prize 🎁`\n"
+                f"• `.gconfig mode reaction` *(hoặc `button`)*\n"
+                f"• `.gconfig emoji gift :ten_emoji_server:` *(hoặc `🎁`)*\n"
+                f"• `.gconfig header # ⊹ ⋆˚࿔ G I V E A W A Y 𝜗𝜚˚⋆ ⊹`\n"
                 f"• `.gconfig color #2B2D31`\n"
                 f"• `.gconfig banner https://...` *(hoặc `off`)*"
             ),
-            color=_parse_hex_color(cfg.get("color", "#2B2D31"), COLOR_STORE),
+            color=_parse_hex_color(cfg.get("color", "#2B2D31"), 0x2B2D31),
         )
         return await ctx.reply(embed=embed)
 
     k_low = key.strip().lower()
     val_clean = (value or "").strip()
+
+    if k_low == "mode":
+        if val_clean.lower() not in ("reaction", "button"):
+            return await ctx.reply("⚠️ Chế độ tham gia hợp lệ: `reaction` (nhấn thả cảm xúc giống Cơ sở 2) hoặc `button` (nút bấm).")
+        cfg["entry_mode"] = val_clean.lower()
+        save_giveaway_config(cfg)
+        return await ctx.reply(f"✅ Đã đổi chế độ tham gia Giveaway sang `{cfg['entry_mode']}`!")
+
+    if k_low == "header":
+        cfg["texts"]["content_header"] = "" if val_clean.lower() in ("off", "none", "xoa", "0") else val_clean
+        save_giveaway_config(cfg)
+        return await ctx.reply("✅ Đã cập nhật dòng Header phía trên Embed Giveaway!")
 
     if k_low == "font":
         if val_clean.lower() not in ("normal", "bold_sans", "small_caps", "monospace"):
@@ -10291,13 +10780,14 @@ async def cmd_gconfig(ctx: commands.Context, key: str = None, *, value: str = No
     if k_low == "emoji":
         parts = val_clean.split(maxsplit=1)
         if len(parts) < 2:
-            return await ctx.reply("⚠️ Cú pháp: `.gconfig emoji <header|prize|winners|host|time|entries|button|bullet> <emoji>`")
+            return await ctx.reply("⚠️ Cú pháp: `.gconfig emoji <gift|join|clock|host|winners|announce|error|header|button|bullet> <emoji>`")
         ekey, eval_str = parts[0].lower(), parts[1].strip()
         if ekey not in cfg["emojis"]:
             return await ctx.reply(f"⚠️ Tên mục emoji hợp lệ: `{', '.join(cfg['emojis'].keys())}`")
         cfg["emojis"][ekey] = eval_str
         save_giveaway_config(cfg)
-        return await ctx.reply(f"✅ Đã cập nhật emoji `{ekey}` thành {replace_custom_emoji_shortcodes(ctx.guild, eval_str)}!")
+        resolved = _resolve_giveaway_emoji(ctx.guild, cfg, ekey) if ekey in GIVEAWAY_MKBOT_EMOJI_META else replace_custom_emoji_shortcodes(ctx.guild, eval_str)
+        return await ctx.reply(f"✅ Đã cập nhật emoji `{ekey}` thành {resolved or eval_str}!")
 
     if k_low == "color":
         cfg["color"] = val_clean
@@ -13068,6 +13558,14 @@ async def start_webserver():
             print("🚀 [DASHBOARD] Đã tích hợp Dashboard quản trị vào Web Server!")
         except Exception as e_dash:
             print(f"⚠️ [DASHBOARD] Không thể kích hoạt Dashboard: {e_dash}")
+
+        # Tích hợp StreamFarming Central Host (Node.js + Reverse Proxy HTTP/WS chung 1 cổng KataBump)
+        try:
+            from streamfarm_bridge import register_streamfarm_bridge
+            register_streamfarm_bridge(app, bot)
+            print("🚀 [STREAMFARM] Đã tích hợp StreamFarming Central Host (/sf/ + /socket.io/)!")
+        except Exception as e_sf:
+            print(f"⚠️ [STREAMFARM] Không thể kích hoạt StreamFarming Bridge: {e_sf}")
 
         runner = web.AppRunner(app)
         await runner.setup()

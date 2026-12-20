@@ -1,0 +1,40 @@
+# >>> GITHUB-VAULT-GUARD ZERO-LEAK BLOCK (DO NOT REMOVE) >>>
+# [1] Environment Variables & Secret Configs
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!.env.template
+secrets.*
+config.local.*
+credentials*.json
+service-account*.json
+firebase-adminsdk*.json
+
+# [2] Cookies, Browser Profiles & Auth Sessions
+*cookie*
+cookies.json
+cookies.txt
+auth_state.json
+storage_state.json
+session*.json
+*.session
+user_data/
+chrome_profile/
+
+# [3] Private Accounts, Keys, Certificates & Logs
+accounts.txt
+tokens.txt
+passwords.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.log
+
+# [4] Vault Guard Internal State
+.vault-guard-state.json
+# <<< GITHUB-VAULT-GUARD ZERO-LEAK BLOCK <<<

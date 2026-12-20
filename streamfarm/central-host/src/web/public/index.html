@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StreamFarming Control Plane — Dark Lowkey Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- LOGIN GATE -->
+  <section id="login-view" class="login-shell">
+    <div class="login-card">
+      <div class="brand-mark">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+          <rect x="2" y="3" width="20" height="7" rx="2"></rect>
+          <rect x="2" y="14" width="20" height="7" rx="2"></rect>
+          <circle cx="6.5" cy="6.5" r="1"></circle>
+          <circle cx="6.5" cy="17.5" r="1"></circle>
+        </svg>
+        <span>STREAMFARMING CONTROL PLANE</span>
+      </div>
+      <h1>Đăng Nhập Quản Trị</h1>
+      <p class="muted">
+        Nhập <strong>Admin Key</strong> đã được Bot gửi qua DM cho Owner ID
+        <code id="login-owner-id">944428607642664972</code>.
+      </p>
+      <form id="login-form" class="stack-md">
+        <div class="field">
+          <label for="admin-key-input">Admin Key</label>
+          <input
+            id="admin-key-input"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Dán Admin Key..."
+            required
+          />
+        </div>
+        <div id="login-error" class="inline-alert error hidden" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-full">Mở Control Plane</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- MAIN ADMIN SHELL -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="logo-pill">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="7" rx="2"></rect>
+            <rect x="2" y="14" width="20" height="7" rx="2"></rect>
+            <circle cx="6.5" cy="6.5" r="1"></circle>
+            <circle cx="6.5" cy="17.5" r="1"></circle>
+          </svg>
+          <span>StreamFarming Hub</span>
+        </div>
+        <div class="live-chip" id="ws-status-chip" title="Trạng thái kết nối WebSocket thời gian thực">
+          <span class="dot"></span>
+          <span id="ws-status-text">Đang kết nối...</span>
+        </div>
+        <div class="live-chip" id="bot-status-chip" title="Trạng thái Discord Bot">
+          <span class="dot"></span>
+          <span id="bot-status-text">Bot: --</span>
+        </div>
+      </div>
+
+      <nav class="tab-nav" aria-label="Điều hướng chính">
+        <button type="button" class="tab-btn active" data-tab="fleet">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16"></path>
+          </svg>
+          <span>1. VPS &amp; Gán ID</span>
+          <span id="tab-badge-errors" class="pill-count hidden">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="logs">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5"></polyline>
+            <line x1="12" y1="19" x2="20" y2="19"></line>
+          </svg>
+          <span>2. Soi Log Lỗi Live</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="panel">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+            <line x1="3" y1="9" x2="21" y2="9"></line>
+            <line x1="9" y1="21" x2="9" y2="9"></line>
+          </svg>
+          <span>3. Custom Panel V2</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <span class="owner-badge" id="owner-badge">Owner: 944428607642664972</span>
+        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Đăng xuất</button>
+      </div>
+    </header>
+
+    <main class="main-wrap">
+      <!-- ==================== TAB 1: VPS FLEET & ASSIGN ID ==================== -->
+      <section id="tab-fleet" class="tab-pane active">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Tổng VPS</span>
+            <strong class="kpi-val" id="stat-total">0</strong>
+          </div>
+          <div class="kpi-card ok">
+            <span class="kpi-label">Đang Chạy</span>
+            <strong class="kpi-val" id="stat-running">0</strong>
+          </div>
+          <div class="kpi-card danger">
+            <span class="kpi-label">Token Die</span>
+            <strong class="kpi-val" id="stat-token-die">0</strong>
+          </div>
+          <div class="kpi-card warn">
+            <span class="kpi-label">Lỗi / DM Khóa</span>
+            <strong class="kpi-val" id="stat-error">0</strong>
+          </div>
+          <div class="kpi-card neutral">
+            <span class="kpi-label">Offline</span>
+            <strong class="kpi-val" id="stat-offline">0</strong>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Thêm VPS Mới &amp; Gán ID Khách Hàng</h2>
+              <p class="muted">Tạo bản ghi cô lập 1 Khách = 1 VPS và sinh ngay lệnh cài đặt 1 chạm cho VPS 15k.</p>
+            </div>
+          </div>
+
+          <form id="create-vps-form" class="form-grid-6">
+            <div class="field">
+              <label for="new-vps-tag">Mã VPS (VPS_TAG) *</label>
+              <input id="new-vps-tag" type="text" placeholder="VPS-01" maxlength="32" required />
+            </div>
+            <div class="field">
+              <label for="new-customer-id">Discord User ID Khách *</label>
+              <input id="new-customer-id" type="text" placeholder="123456789012345678" maxlength="21" required />
+            </div>
+            <div class="field">
+              <label for="new-vps-link">Link Quản Lý VPS (vps.info.vn/...)</label>
+              <input id="new-vps-link" type="url" placeholder="https://vps.info.vn/vps/..." maxlength="500" />
+            </div>
+            <div class="field">
+              <label for="new-vps-renew-link">
+                Link Tự Gia Hạn Riêng
+                <button type="button" id="btn-copy-panel-to-renew" class="inline-copy-btn" title="Dùng chung link vps.info.vn bên trái">= Link QL</button>
+              </label>
+              <input id="new-vps-renew-link" type="url" placeholder="https://vps.info.vn/vps/... hoặc link riêng" maxlength="500" />
+            </div>
+            <div class="field">
+              <label for="new-vps-expires">Ngày Hết Hạn (nhắc trước 3 ngày)</label>
+              <input id="new-vps-expires" type="date" />
+            </div>
+            <div class="field">
+              <label for="new-vps-notes">Ghi chú (Gói 16k NAT / 512MB)</label>
+              <input id="new-vps-notes" type="text" placeholder="VPS VN IP NAT 512MB - 16k/tháng" maxlength="240" />
+            </div>
+            <div class="field field-submit span-full-submit">
+              <button type="submit" class="btn btn-primary">+ Thêm VPS &amp; Sinh Lệnh Setup 1 Chạm</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="toolbar">
+            <div class="filter-group">
+              <button type="button" class="chip active" data-filter="all">Tất cả VPS</button>
+              <button type="button" class="chip chip-danger" data-filter="errors">Chỉ xem VPS đang lỗi / Token Die</button>
+              <button type="button" class="chip chip-warn" data-filter="expiring">Sắp hết hạn (&le; 3 ngày)</button>
+              <button type="button" class="chip" data-filter="offline">Offline</button>
+            </div>
+            <div class="search-box">
+              <input id="fleet-search" type="search" placeholder="Tìm mã VPS, Discord ID, username..." />
+              <span class="last-sync" id="last-sync-text">Đồng bộ: --</span>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Mã VPS</th>
+                  <th>Khách Hàng (ID / User)</th>
+                  <th>Trạng Thái</th>
+                  <th>RAM / CPU / Uptime</th>
+                  <th>Link VPS / Tự Gia Hạn</th>
+                  <th class="text-right">Thao Tác</th>
+                </tr>
+              </thead>
+              <tbody id="fleet-tbody">
+                <tr>
+                  <td colspan="6" class="empty-cell">Chưa có VPS nào. Hãy thêm VPS ở form phía trên.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: LIVE ERROR & LOG CENTER ==================== -->
+      <section id="tab-logs" class="tab-pane">
+        <div class="card alert-board">
+          <div class="card-head">
+            <div>
+              <h2>Ai Đang Bị Lỗi Ngay Lúc Này?</h2>
+              <p class="muted">Tổng hợp tức thì các VPS bị Token Die, Error, Offline hoặc Khách khóa DM. Bấm vào thẻ để soi log ngay.</p>
+            </div>
+            <span class="mono-pill" id="fault-count-label">0 sự cố đang mở</span>
+          </div>
+          <div id="fault-cards" class="fault-grid">
+            <div class="empty-inline">Toàn bộ VPS đều đang hoạt động ổn định.</div>
+          </div>
+        </div>
+
+        <div class="logs-layout">
+          <div class="card terminal-card">
+            <div class="terminal-toolbar">
+              <div class="terminal-left">
+                <label for="log-vps-select" class="sr-only">Chọn VPS soi log</label>
+                <select id="log-vps-select" class="select-compact">
+                  <option value="">-- Chọn VPS để soi log live --</option>
+                </select>
+                <span id="log-selected-status" class="status-badge offline">CHƯA CHỌN</span>
+              </div>
+              <div class="terminal-actions">
+                <label class="toggle-inline">
+                  <input type="checkbox" id="log-errors-only" />
+                  <span>Chỉ hiện dòng lỗi</span>
+                </label>
+                <label class="toggle-inline">
+                  <input type="checkbox" id="log-autoscroll" checked />
+                  <span>Tự cuộn</span>
+                </label>
+                <button type="button" id="btn-pull-logs" class="btn btn-secondary btn-sm">Kéo 40 dòng mới</button>
+                <button type="button" id="btn-log-restart" class="btn btn-secondary btn-sm">Restart</button>
+                <button type="button" id="btn-log-swap-token" class="btn btn-primary btn-sm">Đổi Token</button>
+              </div>
+            </div>
+
+            <div id="log-terminal" class="terminal-screen" role="log" aria-live="polite">
+              <div class="log-placeholder">Chọn một VPS ở thanh trên hoặc bấm vào thẻ lỗi để xem luồng log thời gian thực.</div>
+            </div>
+          </div>
+
+          <div class="card incidents-card">
+            <div class="card-head compact">
+              <h3>Nhật Ký Sự Kiện Gần Nhất</h3>
+              <button type="button" id="btn-refresh-incidents" class="btn btn-ghost btn-xs">Tải lại</button>
+            </div>
+            <div id="incident-feed" class="incident-list">
+              <div class="empty-inline">Chưa có sự kiện nào.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: CUSTOM PANEL COMPONENTS V2 ==================== -->
+      <section id="tab-panel" class="tab-pane">
+        <div class="panel-layout">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Custom Panel Discord Components V2</h2>
+                <p class="muted">Thiết kế gọn gàng, lưu phát tự edit cập nhật nóng trực tiếp trên Discord.</p>
+              </div>
+              <button type="button" id="btn-refresh-discord-meta" class="btn btn-ghost btn-sm">Đồng bộ Server Emoji</button>
+            </div>
+
+            <form id="panel-form" class="stack-md">
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="panel-channel-id">Kênh Discord chứa Panel</label>
+                  <select id="panel-channel-id">
+                    <option value="">-- Chọn kênh hoặc dùng /setup-panel trên Discord --</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="panel-accent-color">
+                    Viền Màu Trái (Để trống = Trong suốt)
+                    <button type="button" id="btn-clear-accent" class="inline-copy-btn">Trong suốt</button>
+                  </label>
+                  <div class="color-pair">
+                    <input id="panel-accent-picker" type="color" value="#2B2D31" aria-label="Chọn màu nhấn tùy chọn" />
+                    <input id="panel-accent-color" type="text" value="" placeholder="Trong suốt (không viền màu)" maxlength="7" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="panel-title">Tiêu đề Panel (Ngắn gọn)</label>
+                <input id="panel-title" type="text" maxlength="120" required />
+              </div>
+
+              <div class="field">
+                <label for="panel-description">Mô tả ngắn (Khuyến nghị tối đa 2–3 dòng)</label>
+                <textarea id="panel-description" rows="3" maxlength="600"></textarea>
+              </div>
+
+              <div class="field">
+                <label for="panel-footer">Dòng chú thích cuối (Footer nhỏ)</label>
+                <input id="panel-footer" type="text" maxlength="160" />
+              </div>
+
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="panel-banner-url">Link Ảnh Banner mảnh (MediaGallery)</label>
+                  <input id="panel-banner-url" type="url" placeholder="https://.../banner.png" maxlength="500" />
+                </div>
+                <div class="field">
+                  <label for="panel-thumb-url">Link Ảnh Thumbnail (Section góc phải)</label>
+                  <input id="panel-thumb-url" type="url" placeholder="https://.../icon.png" maxlength="500" />
+                </div>
+              </div>
+
+              <div class="divider"></div>
+              <h3 class="section-sub">3 Nút Chức Năng Gọn Đẹp &amp; Emoji Server (1 Hàng Duy Nhất)</h3>
+
+              <div class="btn-config-grid">
+                <div class="btn-slot">
+                  <span class="slot-tag">Nút 1 — Thay Token (Trong suốt)</span>
+                  <input id="btn-token-label" type="text" placeholder="Thay Token" maxlength="60" />
+                  <div class="emoji-input-row">
+                    <input id="btn-token-emoji" type="text" placeholder="🔑 hoặc <:name:id>" maxlength="80" />
+                    <button type="button" class="btn btn-ghost btn-xs pick-emoji-btn" data-target="btn-token-emoji">Chọn Emoji</button>
+                  </div>
+                </div>
+                <div class="btn-slot">
+                  <span class="slot-tag">Nút 2 — Xem Hạn VPS (Trong suốt)</span>
+                  <input id="btn-renew-label" type="text" placeholder="Xem Hạn VPS" maxlength="60" />
+                  <div class="emoji-input-row">
+                    <input id="btn-renew-emoji" type="text" placeholder="⏳ hoặc <:name:id>" maxlength="80" />
+                    <button type="button" class="btn btn-ghost btn-xs pick-emoji-btn" data-target="btn-renew-emoji">Chọn Emoji</button>
+                  </div>
+                </div>
+                <div class="btn-slot">
+                  <span class="slot-tag">Nút 3 — Restart (Trong suốt)</span>
+                  <input id="btn-restart-label" type="text" placeholder="Restart" maxlength="60" />
+                  <div class="emoji-input-row">
+                    <input id="btn-restart-emoji" type="text" placeholder="🔄 hoặc <:name:id>" maxlength="80" />
+                    <button type="button" class="btn btn-ghost btn-xs pick-emoji-btn" data-target="btn-restart-emoji">Chọn Emoji</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="emoji-drawer" class="emoji-drawer hidden">
+                <div class="emoji-drawer-head">
+                  <span>Chọn Emoji từ Server Discord cho: <strong id="emoji-target-name"></strong></span>
+                  <button type="button" id="close-emoji-drawer" class="btn btn-ghost btn-xs">Đóng</button>
+                </div>
+                <div id="server-emoji-grid" class="emoji-grid"></div>
+              </div>
+
+              <div class="panel-submit-row">
+                <button type="submit" class="btn btn-primary">Lưu &amp; Cập Nhật Panel Trên Discord</button>
+                <button type="button" id="btn-deploy-new-panel" class="btn btn-secondary">Gửi Tin Nhắn Panel Mới Vào Kênh</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card preview-card">
+            <div class="card-head compact">
+              <h3>Live Preview — Discord Components V2</h3>
+              <span class="mono-pill" id="preview-msg-id">Chưa deploy</span>
+            </div>
+
+            <div class="discord-stage">
+              <div class="discord-v2-container" id="pv-container">
+                <div id="pv-banner-wrap" class="pv-banner-wrap hidden">
+                  <img id="pv-banner-img" alt="Panel Banner" />
+                </div>
+
+                <div class="pv-section">
+                  <div class="pv-text-col">
+                    <div id="pv-title" class="pv-title">StreamFarming VPS Control</div>
+                    <div id="pv-desc" class="pv-desc"></div>
+                  </div>
+                  <img id="pv-thumb-img" class="pv-thumb hidden" alt="Thumbnail" />
+                </div>
+
+                <div class="pv-separator"></div>
+
+                <div class="pv-buttons">
+                  <span class="pv-btn glass" id="pv-btn-token"></span>
+                  <span class="pv-btn glass" id="pv-btn-renew"></span>
+                  <span class="pv-btn glass" id="pv-btn-restart"></span>
+                </div>
+
+                <div id="pv-footer" class="pv-footer"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: AUTO-SSH & 1-CLICK SETUP -->
+  <div id="modal-setup" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box modal-wide">
+      <div class="modal-head">
+        <h3>Cài Đặt VPS Agent — <span id="setup-modal-tag">VPS-01</span></h3>
+        <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
+      </div>
+
+      <div id="setup-local-warning" class="inline-alert error hidden">
+        ⚠️ <strong>PUBLIC_HUB_URL</strong> đang là <code>127.0.0.1 / localhost</code> — VPS ngoài Internet sẽ không kết nối ngược về được! Hãy nhập <strong>Hub URL công khai</strong> (Domain / IP Host / Cloudflare Tunnel) bên dưới hoặc cập nhật trong <code>central-host/.env</code>.
+      </div>
+
+      <div class="mini-tabs">
+        <button type="button" class="mini-tab active" data-setup-tab="ssh">1. Cài Tự Động Qua SSH (Không cần paste VNC)</button>
+        <button type="button" class="mini-tab" data-setup-tab="cmd">2. Lệnh Siêu Ngắn VNC / 1-Click Bash</button>
+      </div>
+
+      <!-- TAB A: AUTO SSH -->
+      <div id="setup-pane-ssh" class="setup-pane active">
+        <p class="muted">
+          Dán trực tiếp thông tin SSH từ trang <code>vps.info.vn</code> (ví dụ <code>remote.io.vn:13459</code> + mật khẩu <code>root</code>). Host Trung Tâm tự kết nối cài <code>vps-agent</code> và <strong>xóa ngay mật khẩu khỏi RAM</strong> (không lưu vào DB).
+        </p>
+        <form id="ssh-provision-form" class="stack-md">
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="ssh-host-port">IP:Port SSH (copy từ vps.info.vn) *</label>
+              <input id="ssh-host-port" type="text" placeholder="remote.io.vn:13459" required />
+            </div>
+            <div class="field">
+              <label for="ssh-username">Username SSH</label>
+              <input id="ssh-username" type="text" value="root" required />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="ssh-password">Mật khẩu SSH (chỉ dùng 1 lần, không lưu DB) *</label>
+              <input id="ssh-password" type="password" autocomplete="off" placeholder="Dán mật khẩu root của VPS..." required />
+            </div>
+            <div class="field">
+              <label for="ssh-hub-url">Hub URL công khai để VPS kết nối về *</label>
+              <input id="ssh-hub-url" type="url" placeholder="https://hub.domain.com hoặc http://IP_HOST:3080" required />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="ssh-tool-dir">Thư mục StreamFarming trên VPS</label>
+              <input id="ssh-tool-dir" type="text" value="/root/streambadge" />
+            </div>
+            <div class="field">
+              <label for="ssh-source-url">Link Git/Tarball (bỏ trống = tự dùng bản tích hợp sẵn trên Host)</label>
+              <input id="ssh-source-url" type="text" placeholder="Để trống: giữ tool cũ (nếu có) hoặc tự tải bản tích hợp (nếu VPS mới trắng)" />
+            </div>
+          </div>
+          <label class="toggle-inline">
+            <input type="checkbox" id="ssh-keep-existing" checked />
+            <span>Giữ nguyên source &amp; file <code>.env</code> StreamFarming đang chạy trên VPS (chỉ nối Agent vào)</span>
+          </label>
+          <div id="ssh-live-terminal" class="terminal-screen terminal-mini hidden"></div>
+          <div class="modal-actions">
+            <button type="submit" id="btn-run-ssh" class="btn btn-primary">Bắt Đầu Cài Tự Động Qua SSH</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- TAB B: SHORT VNC & 1-CLICK CMD -->
+      <div id="setup-pane-cmd" class="setup-pane">
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="setup-hub-url">Hub URL công khai</label>
+            <input id="setup-hub-url" type="url" placeholder="https://hub.domain.com" />
+          </div>
+          <div class="field">
+            <label for="setup-source-url">Link Repo Git / Tarball (bỏ trống = tự dùng bản tích hợp trên Host)</label>
+            <input id="setup-source-url" type="text" placeholder="Để trống cho cả VPS cũ lẫn VPS mới trắng" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Lệnh Siêu Ngắn cho VNC Console (hạn 15 phút — dễ gõ tay trong 5 giây)</label>
+          <div class="copy-line-row">
+            <pre id="setup-short-box" class="code-box code-short"></pre>
+            <button type="button" id="btn-copy-short" class="btn btn-secondary btn-sm">Copy Ngắn</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Lệnh 1-Click Đầy Đủ (cho Terminal SSH copy/paste)</label>
+          <pre id="setup-command-box" class="code-box"></pre>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-copy-setup" class="btn btn-primary">Copy Lệnh Đầy Đủ</button>
+          <button type="button" id="btn-rotate-secret" class="btn btn-danger-outline">Đổi AGENT_SECRET Mới</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PER-VPS STREAM IMAGE, ROOM ID & SERVER ID -->
+  <div id="modal-stream" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box modal-wide">
+      <div class="modal-head">
+        <h3>Setup Treo Stream Riêng — <span id="stream-modal-tag">VPS-01</span></h3>
+        <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
+      </div>
+      <p class="muted">
+        Tùy chỉnh riêng <strong>Ảnh treo Stream</strong>, <strong>ID Phòng Voice (Room)</strong>, <strong>ID Server</strong> và <strong>Tên Game</strong> theo đúng yêu cầu từng khách. Agent tự ghi <code>.env</code>, thay ảnh vào <code>assets/</code>, xóa cache frame cũ và khởi động lại StreamFarming.
+      </p>
+      <form id="stream-config-form" class="stack-md">
+        <input id="stream-vps-tag" type="hidden" />
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="stream-voice-id">ID Phòng Voice / Room (VOICE_CHANNEL_ID)</label>
+            <input id="stream-voice-id" type="text" placeholder="1234567890123456789" maxlength="21" />
+          </div>
+          <div class="field">
+            <label for="stream-guild-id">ID Server (GUILD_ID — để trống sẽ tự dò theo Room)</label>
+            <input id="stream-guild-id" type="text" placeholder="Tự động nhận diện hoặc nhập ID Server" maxlength="21" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="stream-game-name">Tên Game hiển thị (Tùy chọn)</label>
+            <input id="stream-game-name" type="text" placeholder="Ví dụ: VALORANT, League of Legends..." maxlength="80" />
+          </div>
+          <div class="field">
+            <label>Chế độ Go Live Stream</label>
+            <label class="toggle-inline toggle-box">
+              <input type="checkbox" id="stream-enabled-check" checked />
+              <span>Bật Go Live Stream (<code>STREAM_ENABLED=true</code>)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="stream-image-file">Upload Ảnh Treo Stream từ máy (PNG/JPG/WEBP/GIF, &le; 6MB)</label>
+            <input id="stream-image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" />
+          </div>
+          <div class="field">
+            <label for="stream-image-url">Hoặc dán Link Ảnh trực tiếp (http/https)</label>
+            <input id="stream-image-url" type="url" placeholder="https://.../anh-stream-cua-khach.png" maxlength="500" />
+          </div>
+        </div>
+
+        <div id="stream-preview-wrap" class="stream-preview-wrap hidden">
+          <img id="stream-preview-img" alt="Preview ảnh treo stream" />
+          <div class="stream-preview-meta">
+            <span id="stream-preview-label" class="sub-meta"></span>
+            <button type="button" id="btn-clear-stream-img" class="btn btn-ghost btn-xs">Bỏ chọn ảnh mới</button>
+          </div>
+        </div>
+
+        <label class="toggle-inline">
+          <input type="checkbox" id="stream-restart-check" checked />
+          <span>Tự động Restart StreamFarming ngay sau khi ghi cấu hình</span>
+        </label>
+
+        <div class="modal-actions">
+          <button type="submit" id="btn-save-stream-cfg" class="btn btn-primary">Lưu &amp; Áp Dụng Xuống VPS Ngay</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT VPS -->
+  <div id="modal-edit" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Chỉnh Sửa VPS — <span id="edit-modal-tag">VPS-01</span></h3>
+        <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
+      </div>
+      <form id="edit-vps-form" class="stack-md">
+        <input id="edit-vps-tag" type="hidden" />
+        <div class="field">
+          <label for="edit-customer-id">Discord User ID Khách *</label>
+          <input id="edit-customer-id" type="text" maxlength="21" required />
+        </div>
+        <div class="field">
+          <label for="edit-vps-link">Link Quản Lý VPS</label>
+          <input id="edit-vps-link" type="url" maxlength="500" placeholder="https://panel.vps.vn/..." />
+        </div>
+        <div class="field">
+          <label for="edit-vps-renew-link">Link Tự Gia Hạn VPS (Riêng cho khách này)</label>
+          <input id="edit-vps-renew-link" type="url" maxlength="500" placeholder="https://vps.info.vn/vps/... hoặc link gia hạn riêng" />
+        </div>
+        <div class="field">
+          <label for="edit-vps-expires">Ngày Hết Hạn VPS (đổi sang tháng mới để reset nhắc gia hạn)</label>
+          <input id="edit-vps-expires" type="date" />
+        </div>
+        <div class="field">
+          <label for="edit-vps-notes">Ghi chú</label>
+          <input id="edit-vps-notes" type="text" maxlength="240" />
+        </div>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary">Lưu Thay Đổi</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: SEND RENEW LINK DM -->
+  <div id="modal-renew" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Gửi Link Tự Gia Hạn Riêng — <span id="renew-modal-tag">VPS-01</span></h3>
+        <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
+      </div>
+      <p class="muted">
+        Lưu link tự gia hạn riêng vào hồ sơ VPS này và cho Bot gửi DM Components V2 (kèm nút mở link ngay) tới đúng khách hàng
+        <code id="renew-modal-customer">--</code>. Khách cũng có thể tự lấy lại link này bằng nút <strong>Gia Hạn VPS</strong> trên Panel Discord.
+      </p>
+      <form id="admin-renew-form" class="stack-md">
+        <input id="renew-vps-tag" type="hidden" />
+        <div class="field">
+          <label for="renew-link-input">
+            Link Tự Gia Hạn VPS Riêng (http/https) *
+            <button type="button" id="btn-modal-use-panel-link" class="inline-copy-btn">Lấy từ Link Quản Lý</button>
+          </label>
+          <input id="renew-link-input" type="url" maxlength="500" placeholder="https://vps.info.vn/vps/... hoặc link thanh toán riêng" required />
+        </div>
+        <div class="field">
+          <label for="renew-expires-input">Ngày Hết Hạn VPS (Tự động DM nhắc trước 3 ngày)</label>
+          <input id="renew-expires-input" type="date" />
+        </div>
+        <div class="field">
+          <label for="renew-note-input">Lời nhắn / Ghi chú hạn thuê (Tùy chọn)</label>
+          <input id="renew-note-input" type="text" maxlength="220" placeholder="Ví dụ: VPS 16k sắp hết hạn 21/12, mở link bấm Gửi Yêu Cầu Gia Hạn nhé!" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-save-renew-only" class="btn btn-secondary">Chỉ Lưu Link</button>
+          <button type="submit" class="btn btn-success">Lưu &amp; Gửi DM Gia Hạn Ngay</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ROTATE IP (CHANGEIP) -->
+  <div id="modal-rotate-ip" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Xoay IP Dân Cư (<code>changeip</code>) — <span id="rotate-ip-modal-tag">VPS-01</span></h3>
+        <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
+      </div>
+      <p class="muted">
+        <strong>Quy trình chống Reset Password:</strong> Agent sẽ <em>dừng an toàn StreamFarming</em> → xóa session cũ → chạy lệnh <code>changeip</code> → đợi nhận IP mới → bật lại tool.
+        <strong>Lưu ý:</strong> Chỉ xoay IP khi dính Cloudflare/429/Captcha hoặc cần đổi mạng — không nên xoay liên tục khi acc đang treo ổn định!
+      </p>
+      <div class="mono-pill" id="rotate-ip-current">IP hiện tại: --</div>
+      <form id="rotate-ip-form" class="stack-md">
+        <input id="rotate-ip-vps-tag" type="hidden" />
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="rotate-ip-choice">Số chọn nhà mạng trong menu changeip (VD: 1, 2, 3)</label>
+            <input id="rotate-ip-choice" type="text" value="1" placeholder="1 = Viettel / 2 = FPT / 3 = VNPT..." maxlength="20" />
+          </div>
+          <div class="field">
+            <label for="rotate-ip-cmd">Lệnh xoay IP (mặc định: changeip)</label>
+            <input id="rotate-ip-cmd" type="text" value="changeip" maxlength="80" />
+          </div>
+        </div>
+        <pre id="rotate-ip-output" class="code-box hidden"></pre>
+        <div class="modal-actions">
+          <button type="button" id="btn-inspect-changeip" class="btn btn-secondary">Xem Menu changeip</button>
+          <button type="submit" id="btn-run-rotate-ip" class="btn btn-primary">Xoay IP &amp; Restart Tool Ngay</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ADMIN TOKEN SWAP -->
+  <div id="modal-token" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Thay Token Từ Xa — <span id="token-modal-tag">VPS-01</span></h3>
+        <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
+      </div>
+      <p class="muted">Token sẽ gửi thẳng qua WebSocket xác thực xuống đúng VPS này, ghi vào <code>.env</code> (chmod 600), xóa session cũ và restart StreamFarming. Không bao giờ ghi raw token vào log.</p>
+      <form id="admin-token-form" class="stack-md">
+        <input id="token-vps-tag" type="hidden" />
+        <div class="field">
+          <label for="admin-main-token">MAIN_TOKEN mới *</label>
+          <input id="admin-main-token" type="password" autocomplete="off" placeholder="Dán MAIN_TOKEN mới..." required />
+        </div>
+        <div class="field">
+          <label for="admin-alt-token">ALT_TOKEN mới (Tùy chọn)</label>
+          <input id="admin-alt-token" type="password" autocomplete="off" placeholder="Bỏ trống nếu giữ nguyên" />
+        </div>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary">Ghi Token &amp; Restart VPS</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

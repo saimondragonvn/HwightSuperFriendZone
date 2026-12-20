@@ -1,0 +1,53 @@
+{
+  "vpsTag": "VPS-01",
+  "hubUrl": "http://127.0.0.1:3080",
+  "agentSecret": "REPLACE_WITH_AGENT_SECRET_FROM_WEB_ADMIN",
+  "toolDir": "/root/streambadge",
+  "toolCommand": "node",
+  "toolArgs": ["--max-old-space-size=160", "dist/index.js"],
+  "tokenEnvFile": ".env",
+  "mainTokenKey": "MAIN_TOKEN",
+  "altTokenKey": "ALT_TOKEN",
+  "sessionFileToClear": "data/sessions.json",
+  "logFilePath": "data/streambadge.log",
+  "telemetryIntervalMs": 12000,
+  "maxBufferLines": 100,
+  "autoRestartOnCrash": true,
+  "maxCrashRestartsPerWindow": 5,
+  "crashWindowMs": 600000,
+  "autoRotateIpOnBlock": true,
+  "rotateIpCommand": "changeip",
+  "rotateIpChoice": "1",
+  "rotateIpCooldownMinutes": 30,
+  "tokenDieKeywords": [
+    "HTTP 401",
+    "status 401",
+    "401: Unauthorized",
+    "invalid token",
+    "TOKEN_INVALID",
+    "Improper token has been passed",
+    "[PREFLIGHT BLOCKED]",
+    "[ANTI-RESET]",
+    "[SAFE STAND-BY]",
+    "Token không hợp lệ",
+    "Authentication Failed",
+    "mã đóng nguy hiểm 4004",
+    "Discord từ chối xác thực Token",
+    "code=40002",
+    "verify your account"
+  ],
+  "recoveryKeywords": [
+    "Đăng nhập thành công:",
+    "Preflight OK!",
+    "đã RESUME thành công"
+  ],
+  "errorKeywords": [
+    "[ERR]",
+    "[ERR ]",
+    "UncaughtException",
+    "UnhandledRejection",
+    "Lỗi nghiêm trọng",
+    "FATAL",
+    "CRASH"
+  ]
+}

@@ -2876,7 +2876,8 @@ async def h_giveaway_start(request: web.Request):
         body = await request.json()
         gid, cid = int(body["guild_id"]), int(body["channel_id"])
         prize = str(body["prize"]).strip()
-        winners_count = int(body.get("winners_count") or 1)
+        winners_count = max(1, min(50, int(body.get("winners_count") or 1)))
+        count = max(1, min(10, int(body.get("count") or 1)))
         dur_str = str(body.get("duration") or "10m").strip()
     except Exception:
         return _err("Dữ liệu không hợp lệ")
@@ -2890,25 +2891,36 @@ async def h_giveaway_start(request: web.Request):
         return _err("Không tìm thấy kênh")
     try:
         dur_sec = h["parse_time_duration"](dur_str)
+        if dur_sec <= 0:
+            raise ValueError("duration <= 0")
     except Exception:
-        return _err("Thời gian không hợp lệ (10m, 1h, 1d)")
-    end_ts = int(time.time()) + dur_sec
-    owner_id = bot.user.id
-    embed = h["build_giveaway_embed"](guild, prize, winners_count, owner_id, end_ts, 0, False)
+        return _err("Thời gian không hợp lệ (30s, 10m, 1h, 1d)")
+    launch_fn = h.get("launch_giveaway_message")
+    host_obj = guild.owner or bot.user
+    msgs = []
     try:
-        msg = await channel.send(embed=embed, view=h["GiveawayView"](guild))
+        if launch_fn:
+            for _ in range(count):
+                msg = await launch_fn(guild, channel, host_obj, prize, winners_count, dur_sec)
+                msgs.append(msg)
+        else:
+            end_ts = int(time.time()) + dur_sec
+            owner_id = host_obj.id if host_obj else bot.user.id
+            embed = h["build_giveaway_embed"](guild, prize, winners_count, owner_id, end_ts, 0, False)
+            msg = await channel.send(embed=embed, view=h["GiveawayView"](guild))
+            with h["get_db"]() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winners_count, end_time, is_ended, host_id, winner_ids)
+                    VALUES (?, ?, ?, ?, ?, ?, 0, ?, '')
+                    """,
+                    (msg.id, guild.id, channel.id, prize, winners_count, end_ts, owner_id),
+                )
+                conn.commit()
+            msgs.append(msg)
     except Exception as e:
         return _err(f"Lỗi: {e}")
-    with h["get_db"]() as conn:
-        conn.execute(
-            """
-            INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winners_count, end_time, is_ended, host_id, winner_ids)
-            VALUES (?, ?, ?, ?, ?, ?, 0, ?, '')
-            """,
-            (msg.id, guild.id, channel.id, prize, winners_count, end_ts, owner_id),
-        )
-        conn.commit()
-    return web.json_response({"ok": True, "url": msg.jump_url})
+    return web.json_response({"ok": True, "url": msgs[0].jump_url if msgs else "", "count": len(msgs)})
 
 
 def register_dashboard(app: web.Application, bot: commands.Bot) -> None:

@@ -1,0 +1,852 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const { Server: SocketIOServer } = require('socket.io');
+
+const {
+  computeAdminSessionToken,
+  timingSafeEqualStr,
+  validateVpsTag,
+  validateDiscordId,
+  validateHttpUrl,
+  validateTokenCandidate,
+  normalizeHexColor,
+  validateExpiryDate,
+} = require('../utils/security');
+
+const {
+  buildOneClickInstallCommand,
+  createShortInstallToken,
+  getShortInstallEntry,
+  readInstallerScript,
+  readAgentSourceBundle,
+} = require('../utils/installScript');
+
+const { provisionVpsOverSsh } = require('../utils/sshProvisioner');
+
+function parseCookies(header) {
+  const out = {};
+  if (!header || typeof header !== 'string') return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function createWebServer({ config, db }) {
+  const app = express();
+  const server = http.createServer(app);
+  const io = new SocketIOServer(server, {
+    cors: { origin: false },
+    pingInterval: 15000,
+    pingTimeout: 10000,
+    maxHttpBufferSize: 10 * 1024 * 1024,
+  });
+
+  const expectedSessionToken = computeAdminSessionToken(config.adminKey);
+  let hubRef = null;
+  let botRef = null;
+
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '10mb' }));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  function isRequestAuthenticated(req) {
+    const headerKey =
+      req.headers['x-admin-key'] ||
+      (typeof req.headers.authorization === 'string' &&
+      req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : '');
+
+    if (headerKey && timingSafeEqualStr(String(headerKey), config.adminKey)) {
+      return true;
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieVal = String(cookies.sf_admin_session || '').trim();
+    if (cookieVal && timingSafeEqualStr(cookieVal, expectedSessionToken)) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function requireAdmin(req, res, next) {
+    if (!isRequestAuthenticated(req)) {
+      return res.status(401).json({ ok: false, error: 'Chưa đăng nhập hoặc Admin Key không đúng.' });
+    }
+    return next();
+  }
+
+  function setSessionCookie(res, req) {
+    const isSecure =
+      req.secure ||
+      req.headers['x-forwarded-proto'] === 'https' ||
+      config.publicHubUrl.startsWith('https://');
+    const cookieParts = [
+      `sf_admin_session=${encodeURIComponent(expectedSessionToken)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      'Max-Age=604800',
+    ];
+    if (isSecure) cookieParts.push('Secure');
+    res.setHeader('Set-Cookie', cookieParts.join('; '));
+  }
+
+  // ==================== PUBLIC HEALTH & 1-CLICK INSTALLER ====================
+
+  app.get('/health', (_req, res) => {
+    res.json({
+      ok: true,
+      uptimeSec: Math.floor(process.uptime()),
+      botReady: botRef ? botRef.isReady() : false,
+      onlineAgents: hubRef ? hubRef.getOnlineTags().length : 0,
+    });
+  });
+
+  app.get('/install/vps.sh', (_req, res) => {
+    const script = readInstallerScript(config.vpsAgentDir);
+    if (!script) {
+      return res.status(404).type('text/plain').send('# install-vps.sh not found\n');
+    }
+    res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(script);
+  });
+
+  // Lệnh siêu ngắn (mã 6 ký tự hạn 15 phút) dành cho VNC Console khi không paste được
+  app.get('/i/:code', (req, res) => {
+    const entry = getShortInstallEntry(req.params.code);
+    if (!entry) {
+      return res
+        .status(404)
+        .type('text/plain')
+        .send('echo "[LOI] Ma cai dat ngan da het han (15 phut) hoac khong ton tai. Hay bam tao lai tren Web Admin."\nexit 1\n');
+    }
+    const fullCmd = buildOneClickInstallCommand({
+      vpsTag: entry.vpsTag,
+      agentSecret: entry.agentSecret,
+      hubUrl: entry.hubUrl,
+      sourceUrl: entry.sourceUrl,
+    });
+    res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(`#!/usr/bin/env bash\nset -euo pipefail\n${fullCmd}\n`);
+  });
+
+  // Trả bộ source vps-agent siêu nhẹ khi VPS cung cấp đúng VPS_TAG + AGENT_SECRET
+  app.get('/install/agent-bundle.json', (req, res) => {
+    const vpsTag = String(req.query.tag || '').trim().toUpperCase();
+    const secret = String(req.headers['x-agent-secret'] || req.query.secret || '').trim();
+
+    if (!vpsTag || !secret) {
+      return res.status(401).json({ ok: false, error: 'Thiếu xác thực tag/secret.' });
+    }
+
+    const node = db.getVpsByTag(vpsTag);
+    if (!node || !timingSafeEqualStr(node.agent_secret, secret)) {
+      return res.status(403).json({ ok: false, error: 'Sai thông tin xác thực VPS Agent.' });
+    }
+
+    try {
+      const files = readAgentSourceBundle(config.vpsAgentDir);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ ok: true, vpsTag: node.vps_tag, files });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // Cấp gói source StreamFarming tích hợp sẵn (riêng tư, xác thực bằng X-Agent-Secret) cho VPS mới trắng
+  app.get('/install/streambadge.tar.gz', (req, res) => {
+    const vpsTag = String(req.query.tag || '').trim().toUpperCase();
+    const secret = String(req.headers['x-agent-secret'] || req.query.secret || '').trim();
+
+    if (!vpsTag || !secret) {
+      return res.status(401).json({ ok: false, error: 'Thiếu xác thực tag/secret.' });
+    }
+
+    const node = db.getVpsByTag(vpsTag);
+    if (!node || !timingSafeEqualStr(node.agent_secret, secret)) {
+      return res.status(403).json({ ok: false, error: 'Sai thông tin xác thực VPS Agent.' });
+    }
+
+    const tarPath = path.resolve(config.vpsAgentDir, '..', 'streambadge-source.tar.gz');
+    if (!fs.existsSync(tarPath)) {
+      return res
+        .status(404)
+        .json({ ok: false, error: 'Chưa có gói streambadge-source.tar.gz tích hợp trên Host.' });
+    }
+
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.sendFile(tarPath);
+  });
+
+  // ==================== AUTH ROUTES ====================
+
+  app.get('/api/auth/status', (req, res) => {
+    const authenticated = isRequestAuthenticated(req);
+    res.json({
+      ok: true,
+      authenticated,
+      ownerDiscordId: config.ownerDiscordId,
+      publicHubUrl: config.publicHubUrl,
+      defaultSourceUrl: config.streamFarmingSourceUrl,
+      bot: botRef ? botRef.getBotInfo() : { ready: false, tag: '', id: '', guildCount: 0 },
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const submittedKey = String(req.body?.adminKey || '').trim();
+    if (!submittedKey || !timingSafeEqualStr(submittedKey, config.adminKey)) {
+      return res.status(401).json({ ok: false, error: 'Admin Key không chính xác.' });
+    }
+    setSessionCookie(res, req);
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    res.setHeader('Set-Cookie', 'sf_admin_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+    res.json({ ok: true });
+  });
+
+  // ==================== VPS FLEET MANAGEMENT (TAB 1) ====================
+
+  app.get('/api/vps', requireAdmin, (req, res) => {
+    const onlyErrors = req.query.onlyErrors === '1' || req.query.onlyErrors === 'true';
+    const search = String(req.query.search || '').trim();
+    const rows = db.listVpsNodes({ onlyErrors, search });
+    const nodes = rows.map((n) => (hubRef ? hubRef.sanitizeNodeForAdmin(n) : n));
+    res.json({
+      ok: true,
+      nodes,
+      stats: db.getSummaryStats(),
+    });
+  });
+
+  app.post('/api/vps', requireAdmin, async (req, res) => {
+    const tagCheck = validateVpsTag(req.body?.vps_tag);
+    if (!tagCheck.ok) {
+      return res.status(400).json({ ok: false, error: tagCheck.error });
+    }
+
+    const idCheck = validateDiscordId(req.body?.customer_discord_id);
+    if (!idCheck.ok) {
+      return res.status(400).json({ ok: false, error: idCheck.error });
+    }
+
+    const linkCheck = validateHttpUrl(req.body?.vps_panel_link, true);
+    if (!linkCheck.ok) {
+      return res.status(400).json({ ok: false, error: linkCheck.error });
+    }
+
+    const renewLinkCheck = validateHttpUrl(req.body?.vps_renew_link, true);
+    if (!renewLinkCheck.ok) {
+      return res
+        .status(400)
+        .json({ ok: false, error: `Link Gia Hạn VPS: ${renewLinkCheck.error}` });
+    }
+
+    const expiryCheck = validateExpiryDate(req.body?.expires_at);
+    if (!expiryCheck.ok) {
+      return res.status(400).json({ ok: false, error: expiryCheck.error });
+    }
+
+    if (db.getVpsByTag(tagCheck.value)) {
+      return res.status(409).json({
+        ok: false,
+        error: `Mã VPS [${tagCheck.value}] đã tồn tại. Hãy dùng mã khác (ví dụ: VPS-02).`,
+      });
+    }
+
+    const notes = String(req.body?.notes || '').trim().slice(0, 240);
+    const sourceUrl = String(req.body?.source_url || config.streamFarmingSourceUrl || '').trim();
+
+    let customerUsername = '';
+    if (botRef && botRef.isReady()) {
+      customerUsername = await botRef.resolveCustomerUsername(idCheck.value);
+    }
+
+    const created = db.createVpsNode({
+      vps_tag: tagCheck.value,
+      customer_discord_id: idCheck.value,
+      customer_username: customerUsername,
+      vps_panel_link: linkCheck.value,
+      vps_renew_link: renewLinkCheck.value,
+      expires_at: expiryCheck.value,
+      notes,
+    });
+
+    const installCommand = buildOneClickInstallCommand({
+      vpsTag: created.vps_tag,
+      agentSecret: created.agent_secret,
+      hubUrl: config.publicHubUrl,
+      sourceUrl,
+    });
+
+    const inc = db.addIncident({
+      vps_tag: created.vps_tag,
+      customer_discord_id: created.customer_discord_id,
+      level: 'INFO',
+      category: 'VPS_CREATED',
+      message: `Admin tạo mới hồ sơ ${created.vps_tag} và gán cho khách ID ${created.customer_discord_id}.`,
+    });
+
+    if (hubRef) {
+      hubRef.broadcastNodeUpdate(created.vps_tag);
+      hubRef.broadcastIncident(inc);
+    }
+
+    return res.status(201).json({
+      ok: true,
+      node: hubRef ? hubRef.sanitizeNodeForAdmin(created) : created,
+      installCommand,
+    });
+  });
+
+  app.patch('/api/vps/:tag', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const existing = db.getVpsByTag(tag);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    const patch = {};
+
+    if (req.body?.customer_discord_id !== undefined) {
+      const idCheck = validateDiscordId(req.body.customer_discord_id);
+      if (!idCheck.ok) return res.status(400).json({ ok: false, error: idCheck.error });
+      patch.customer_discord_id = idCheck.value;
+      if (botRef && botRef.isReady()) {
+        patch.customer_username = await botRef.resolveCustomerUsername(idCheck.value);
+      }
+    }
+
+    if (req.body?.vps_panel_link !== undefined) {
+      const linkCheck = validateHttpUrl(req.body.vps_panel_link, true);
+      if (!linkCheck.ok) return res.status(400).json({ ok: false, error: linkCheck.error });
+      patch.vps_panel_link = linkCheck.value;
+    }
+
+    if (req.body?.vps_renew_link !== undefined) {
+      const renewCheck = validateHttpUrl(req.body.vps_renew_link, true);
+      if (!renewCheck.ok) {
+        return res
+          .status(400)
+          .json({ ok: false, error: `Link Gia Hạn VPS: ${renewCheck.error}` });
+      }
+      patch.vps_renew_link = renewCheck.value;
+    }
+
+    if (req.body?.expires_at !== undefined) {
+      const expiryCheck = validateExpiryDate(req.body.expires_at);
+      if (!expiryCheck.ok) {
+        return res.status(400).json({ ok: false, error: expiryCheck.error });
+      }
+      patch.expires_at = expiryCheck.value;
+    }
+
+    if (req.body?.notes !== undefined) {
+      patch.notes = String(req.body.notes || '').trim().slice(0, 240);
+    }
+
+    const updated = db.updateVpsNode(tag, patch);
+    if (hubRef) {
+      hubRef.broadcastNodeUpdate(tag);
+    }
+
+    return res.json({
+      ok: true,
+      node: hubRef ? hubRef.sanitizeNodeForAdmin(updated) : updated,
+    });
+  });
+
+  app.delete('/api/vps/:tag', requireAdmin, (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const existing = db.getVpsByTag(tag);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    if (hubRef) {
+      hubRef.disconnectAgent(tag, 'VPS node deleted by admin');
+    }
+
+    db.deleteVpsNode(tag);
+    const inc = db.addIncident({
+      vps_tag: tag,
+      customer_discord_id: existing.customer_discord_id,
+      level: 'WARN',
+      category: 'VPS_DELETED',
+      message: `Admin đã xóa hồ sơ ${tag} khỏi hệ thống.`,
+    });
+
+    if (hubRef) {
+      hubRef.broadcastNodeDeleted(tag);
+      hubRef.broadcastIncident(inc);
+    }
+
+    return res.json({ ok: true });
+  });
+
+  app.get('/api/vps/:tag/setup-command', requireAdmin, (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const node = db.getVpsByTag(tag);
+    if (!node) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    const hubUrlOverride = String(req.query.hubUrl || config.publicHubUrl || '')
+      .trim()
+      .replace(/\/+$/, '');
+    const sourceUrl = String(req.query.sourceUrl || config.streamFarmingSourceUrl || '').trim();
+    const installCommand = buildOneClickInstallCommand({
+      vpsTag: node.vps_tag,
+      agentSecret: node.agent_secret,
+      hubUrl: hubUrlOverride,
+      sourceUrl,
+    });
+    const shortInfo = createShortInstallToken({
+      vpsTag: node.vps_tag,
+      agentSecret: node.agent_secret,
+      hubUrl: hubUrlOverride,
+      sourceUrl,
+    });
+
+    return res.json({
+      ok: true,
+      vps_tag: node.vps_tag,
+      hubUrl: hubUrlOverride,
+      isLocalHub: /localhost|127\.0\.0\.1/i.test(hubUrlOverride),
+      installCommand,
+      shortCommand: shortInfo.shortCommand,
+      shortExpiresMin: shortInfo.expiresInMinutes,
+    });
+  });
+
+  // Cài tự động qua SSH trực tiếp từ Web Dashboard (KHÔNG lưu mật khẩu SSH vào SQLite!)
+  app.post('/api/vps/:tag/ssh-provision', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const node = db.getVpsByTag(tag);
+    if (!node) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    const rawHubUrl = String(req.body?.hubUrl || config.publicHubUrl || '')
+      .trim()
+      .replace(/\/+$/, '');
+    const hubCheck = validateHttpUrl(rawHubUrl, false);
+    if (!hubCheck.ok) {
+      return res.status(400).json({ ok: false, error: `Hub URL: ${hubCheck.error}` });
+    }
+
+    const sourceUrl = String(req.body?.sourceUrl || config.streamFarmingSourceUrl || '').trim();
+    const toolDir = String(req.body?.toolDir || '/root/streambadge').trim();
+    const keepExistingTool = req.body?.keepExistingTool !== false;
+
+    const result = await provisionVpsOverSsh({
+      hostPort: req.body?.hostPort,
+      port: req.body?.port,
+      username: req.body?.username || 'root',
+      password: req.body?.password,
+      vpsTag: node.vps_tag,
+      hubUrl: hubCheck.value,
+      agentSecret: node.agent_secret,
+      vpsAgentDir: config.vpsAgentDir,
+      toolDir,
+      sourceUrl,
+      keepExistingTool,
+      onLog(line) {
+        if (hubRef) hubRef.broadcastSshLog(node.vps_tag, line);
+      },
+    });
+
+    const inc = db.addIncident({
+      vps_tag: node.vps_tag,
+      customer_discord_id: node.customer_discord_id,
+      level: result.ok ? 'INFO' : 'ERROR',
+      category: result.ok ? 'SSH_PROVISION_OK' : 'SSH_PROVISION_FAILED',
+      message: result.ok
+        ? `Đã cài tự động VPS Agent [${node.vps_tag}] qua SSH thành công.`
+        : `Cài tự động SSH cho [${node.vps_tag}] thất bại: ${result.error}`,
+    });
+    if (hubRef) hubRef.broadcastIncident(inc);
+
+    return res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // Cấu hình Ảnh Treo Stream + ID Phòng Voice + ID Server riêng cho từng VPS
+  app.post('/api/vps/:tag/stream-config', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const node = db.getVpsByTag(tag);
+    if (!node) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    const guildId = String(req.body?.guildId ?? '').trim();
+    if (guildId && !/^\d{17,21}$/.test(guildId)) {
+      return res
+        .status(400)
+        .json({ ok: false, error: 'ID Server (GUILD_ID) phải là số Snowflake 17–21 chữ số hoặc để trống.' });
+    }
+
+    const voiceChannelId = String(req.body?.voiceChannelId ?? '').trim();
+    if (voiceChannelId && !/^\d{17,21}$/.test(voiceChannelId)) {
+      return res
+        .status(400)
+        .json({ ok: false, error: 'ID Phòng Voice (VOICE_CHANNEL_ID) phải là số Snowflake 17–21 chữ số.' });
+    }
+
+    const imageUrl = String(req.body?.imageUrl || '').trim();
+    if (imageUrl) {
+      const imgCheck = validateHttpUrl(imageUrl, true);
+      if (!imgCheck.ok) {
+        return res.status(400).json({ ok: false, error: `Link ảnh Stream: ${imgCheck.error}` });
+      }
+    }
+
+    const imageBase64 = String(req.body?.imageBase64 || '').trim();
+    if (imageBase64 && imageBase64.length > 10 * 1024 * 1024) {
+      return res.status(400).json({ ok: false, error: 'File ảnh tải lên quá lớn (tối đa ~6MB).' });
+    }
+
+    const streamEnabled = req.body?.streamEnabled !== false;
+    const gameName = String(req.body?.gameName || '').trim().slice(0, 80);
+    const restart = req.body?.restart !== false;
+
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+
+    const result = await hubRef.updateStreamConfigOnVps(tag, {
+      streamEnabled,
+      guildId,
+      voiceChannelId,
+      imageUrl,
+      imageBase64,
+      gameName,
+      restart,
+      actor: 'admin:web',
+    });
+
+    return res.status(result.ok ? 200 : 400).json({
+      ...result,
+      node: hubRef.sanitizeNodeForAdmin(db.getVpsByTag(tag)),
+    });
+  });
+
+  // Xoay IP dân cư an toàn (changeip) cho đúng 1 VPS (dừng tool -> xóa session -> changeip -> bật lại)
+  app.post('/api/vps/:tag/rotate-ip', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+
+    const ispChoice = String(req.body?.ispChoice || '').trim().slice(0, 20);
+    const customCommand = String(req.body?.customCommand || '').trim().slice(0, 80);
+    const dryRun = Boolean(req.body?.dryRun);
+
+    const result = await hubRef.rotateIpOnVps(tag, {
+      ispChoice,
+      customCommand,
+      dryRun,
+      actor: 'admin:web',
+    });
+
+    return res.status(result.ok ? 200 : 400).json({
+      ...result,
+      node: hubRef.sanitizeNodeForAdmin(db.getVpsByTag(tag)),
+    });
+  });
+
+  app.post('/api/vps/:tag/rotate-secret', requireAdmin, (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const rotated = db.rotateAgentSecret(tag);
+    if (!rotated) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    if (hubRef) {
+      hubRef.disconnectAgent(tag, 'Agent secret rotated by admin');
+      hubRef.broadcastNodeUpdate(tag);
+    }
+
+    const installCommand = buildOneClickInstallCommand({
+      vpsTag: rotated.vps_tag,
+      agentSecret: rotated.agent_secret,
+      hubUrl: config.publicHubUrl,
+      sourceUrl: config.streamFarmingSourceUrl,
+    });
+
+    return res.json({
+      ok: true,
+      vps_tag: rotated.vps_tag,
+      installCommand,
+    });
+  });
+
+  app.post('/api/vps/:tag/control', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const action = String(req.body?.action || '').trim().toLowerCase();
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+
+    const result = await hubRef.controlVpsProcess(tag, action, 'admin:web');
+    return res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/vps/:tag/send-renew-dm', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    let node = db.getVpsByTag(tag);
+    if (!node) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    // Cho phép Admin dán/cập nhật Link Gia Hạn & Ngày hết hạn ngay trong lúc bấm gửi DM
+    const patch = {};
+    if (req.body?.vps_renew_link !== undefined) {
+      const renewCheck = validateHttpUrl(req.body.vps_renew_link, false);
+      if (!renewCheck.ok) {
+        return res
+          .status(400)
+          .json({ ok: false, error: `Link Gia Hạn VPS: ${renewCheck.error}` });
+      }
+      patch.vps_renew_link = renewCheck.value;
+    }
+    if (req.body?.expires_at !== undefined) {
+      const expiryCheck = validateExpiryDate(req.body.expires_at);
+      if (!expiryCheck.ok) {
+        return res.status(400).json({ ok: false, error: expiryCheck.error });
+      }
+      patch.expires_at = expiryCheck.value;
+    }
+    if (Object.keys(patch).length > 0) {
+      node = db.updateVpsNode(tag, patch);
+      if (hubRef) hubRef.broadcastNodeUpdate(tag);
+    }
+
+    const currentCheck = validateHttpUrl(node.vps_renew_link, false);
+    if (!currentCheck.ok) {
+      return res.status(400).json({
+        ok: false,
+        error: `VPS [${tag}] chưa có Link Gia Hạn VPS. Hãy dán link gia hạn riêng cho khách trước.`,
+      });
+    }
+
+    if (!botRef || !botRef.notifier) {
+      return res.status(503).json({ ok: false, error: 'Discord Bot chưa sẵn sàng để gửi DM.' });
+    }
+
+    const note = String(req.body?.note || '').trim().slice(0, 220);
+    const result = await botRef.notifier.sendRenewLinkDm(node, { note, sentBy: 'admin' });
+    return res.status(result.ok ? 200 : 400).json({
+      ...result,
+      node: hubRef ? hubRef.sanitizeNodeForAdmin(db.getVpsByTag(tag)) : db.getVpsByTag(tag),
+    });
+  });
+
+  app.post('/api/vps/:tag/token', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const mainCheck = validateTokenCandidate(req.body?.mainToken);
+    if (!mainCheck.ok) {
+      return res.status(400).json({ ok: false, error: mainCheck.error });
+    }
+
+    let altToken = '';
+    if (req.body?.altToken && String(req.body.altToken).trim()) {
+      const altCheck = validateTokenCandidate(req.body.altToken);
+      if (!altCheck.ok) {
+        return res.status(400).json({ ok: false, error: `ALT_TOKEN: ${altCheck.error}` });
+      }
+      altToken = altCheck.value;
+    }
+
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    const result = await hubRef.updateTokenOnVps(tag, {
+      mainToken: mainCheck.value,
+      altToken,
+      actor: 'admin:web',
+    });
+
+    return res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  // ==================== LIVE ERROR & LOG CENTER (TAB 2) ====================
+
+  app.get('/api/vps/:tag/logs', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const node = db.getVpsByTag(tag);
+    if (!node) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    const linesCount = Math.max(10, Math.min(40, Number(req.query.lines) || 35));
+    const buffered = hubRef ? hubRef.getBufferedLogs(tag, 120) : [];
+
+    if (!hubRef || !hubRef.isAgentOnline(tag)) {
+      return res.json({
+        ok: true,
+        offline: true,
+        status: node.status,
+        lines: buffered.map((b) => b.line),
+        buffered,
+        message: 'VPS hiện đang mất kết nối (OFFLINE). Đang hiển thị log đệm gần nhất.',
+      });
+    }
+
+    const liveRes = await hubRef.fetchLogsFromVps(tag, linesCount);
+    return res.json({
+      ok: liveRes.ok,
+      offline: Boolean(liveRes.offline),
+      status: liveRes.status || node.status,
+      lines: liveRes.ok ? liveRes.lines : buffered.map((b) => b.line),
+      buffered,
+      telemetry: liveRes.telemetry || null,
+      error: liveRes.ok ? '' : liveRes.error,
+    });
+  });
+
+  app.get('/api/incidents', requireAdmin, (req, res) => {
+    const vpsTag = String(req.query.vpsTag || '').trim().toUpperCase();
+    const onlyErrors = req.query.onlyErrors === '1' || req.query.onlyErrors === 'true';
+    const limit = Math.max(10, Math.min(200, Number(req.query.limit) || 80));
+    const incidents = db.listIncidents({ vpsTag, onlyErrors, limit });
+    res.json({ ok: true, incidents });
+  });
+
+  // ==================== DISCORD PANEL V2 CUSTOMIZER (TAB 3) ====================
+
+  app.get('/api/panel', requireAdmin, (_req, res) => {
+    res.json({ ok: true, panel: db.getPanelConfig() });
+  });
+
+  app.put('/api/panel', requireAdmin, async (req, res) => {
+    const body = req.body || {};
+
+    if (body.banner_url !== undefined) {
+      const check = validateHttpUrl(body.banner_url, true);
+      if (!check.ok) return res.status(400).json({ ok: false, error: `Banner URL: ${check.error}` });
+      body.banner_url = check.value;
+    }
+
+    if (body.thumbnail_url !== undefined) {
+      const check = validateHttpUrl(body.thumbnail_url, true);
+      if (!check.ok) {
+        return res.status(400).json({ ok: false, error: `Thumbnail URL: ${check.error}` });
+      }
+      body.thumbnail_url = check.value;
+    }
+
+    if (body.accent_color !== undefined) {
+      body.accent_color = normalizeHexColor(body.accent_color, '');
+    }
+
+    const updated = db.updatePanelConfig(body);
+    if (hubRef) hubRef.broadcastPanelUpdated(updated);
+
+    let discordResult = { ok: true, skipped: true };
+    if (body.publish !== false && botRef && botRef.isReady() && updated.channel_id) {
+      discordResult = await botRef.deployOrUpdatePanel(updated.channel_id, Boolean(body.forceNew));
+    }
+
+    return res.json({
+      ok: true,
+      panel: db.getPanelConfig(),
+      discordResult,
+    });
+  });
+
+  app.post('/api/panel/deploy', requireAdmin, async (req, res) => {
+    const channelId = String(req.body?.channel_id || '').trim();
+    const forceNew = Boolean(req.body?.forceNew);
+
+    if (channelId) {
+      db.updatePanelConfig({ channel_id: channelId });
+    }
+
+    if (!botRef) {
+      return res.status(503).json({ ok: false, error: 'Discord Bot chưa khởi tạo.' });
+    }
+
+    const result = await botRef.deployOrUpdatePanel(channelId, forceNew);
+    return res.status(result.ok ? 200 : 400).json({
+      ...result,
+      panel: db.getPanelConfig(),
+    });
+  });
+
+  app.get('/api/discord/meta', requireAdmin, async (_req, res) => {
+    if (!botRef || !botRef.isReady()) {
+      return res.json({
+        ok: true,
+        bot: { ready: false, tag: '', id: '', guildCount: 0 },
+        emojis: [],
+        channels: [],
+      });
+    }
+
+    const [emojis, channels] = await Promise.all([
+      botRef.listGuildEmojis(),
+      botRef.listGuildTextChannels(),
+    ]);
+
+    return res.json({
+      ok: true,
+      bot: botRef.getBotInfo(),
+      emojis,
+      channels,
+    });
+  });
+
+  // ==================== STATIC WEB ADMIN UI ====================
+
+  const publicDir = path.join(__dirname, 'public');
+  app.use(express.static(publicDir, { extensions: ['html'] }));
+
+  app.get('*', (_req, res) => {
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
+
+  return {
+    app,
+    server,
+    io,
+    attachServices({ hub, bot }) {
+      hubRef = hub;
+      botRef = bot;
+    },
+    listen() {
+      return new Promise((resolve) => {
+        server.listen(config.port, config.host, () => {
+          resolve(server.address());
+        });
+      });
+    },
+    close() {
+      return new Promise((resolve) => {
+        io.close(() => {
+          server.close(() => resolve());
+        });
+      });
+    },
+  };
+}
+
+module.exports = { createWebServer };
