@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.10.1] — 2026-12-20 11:14:18
+- **Release**: `v1.10.1 — Bat-lai-tu-dong-streamfarm-tren-katabump (2026-12-20)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.10.0`)
+- **Summary**: Bat lai tu dong StreamFarm tren KataBump va bo sung Phan quyen ai duoc xem Ticket (.ticketperm, .removetic, Dashboard)
+- **Diff Stat**: `5 files changed, 585 insertions(+), 66 deletions(-)`
+- **Key Files**:
+- ~ `bot.py` (modified)
+- ~ `cogs/mk_extras.py` (modified)
+- ~ `cogs/product_panel.py` (modified)
+- ~ `cogs/web_dashboard.py` (modified)
+- ~ `web/dashboard.html` (modified)
+
 ## [v1.10.0] — 2026-12-20 11:01:30
 - **Release**: `v1.10.0 — Ho-tro-tuy-chinh-100-icon-toan (2026-12-20)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.9.0`)

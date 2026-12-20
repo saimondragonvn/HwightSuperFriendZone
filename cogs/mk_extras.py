@@ -599,19 +599,19 @@ class MKExtras(commands.Cog):
         embed.description = f"[Tải ảnh gốc ({fmt.upper()} 4096px)]({target.display_avatar.replace(format=fmt, size=4096).url})"
         await ctx.reply(embed=embed, mention_author=False)
 
-    # ---------------- Ticket: thêm người vào kênh ----------------
+    # ---------------- Ticket: thêm/xóa người & role, cài phân quyền xem Ticket ----------------
     @commands.command(name="addtic", aliases=["addticket"])
-    async def cmd_addtic(self, ctx: commands.Context, member: Optional[discord.Member] = None):
-        """.addtic @user — thêm người vào xem & chat trong kênh ticket hiện tại."""
+    async def cmd_addtic(self, ctx: commands.Context, target: Optional[discord.Member | discord.Role] = None):
+        """.addtic <@user | @role> — thêm người hoặc Role vào xem & chat trong kênh ticket hiện tại."""
         if not is_staff(ctx.author):
             return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
-        if not member:
-            return await ctx.reply("❌ Cú pháp: `.addtic @user`")
+        if not target:
+            return await ctx.reply("❌ Cú pháp: `.addtic @user` hoặc `.addtic @role`")
         if not isinstance(ctx.channel, discord.TextChannel):
             return
         try:
             await ctx.channel.set_permissions(
-                member,
+                target,
                 view_channel=True,
                 send_messages=True,
                 read_message_history=True,
@@ -620,8 +620,121 @@ class MKExtras(commands.Cog):
                 reason=f"{ctx.author} thêm vào ticket",
             )
         except discord.Forbidden:
-            return await ctx.reply("❌ Bot thiếu quyền `Quản lý kênh` để thêm người vào kênh này.")
-        await ctx.send(f"✅ Đã thêm {member.mention} vào kênh này.")
+            return await ctx.reply("❌ Bot thiếu quyền `Quản lý kênh` để thêm vào kênh này.")
+        await ctx.send(f"✅ Đã thêm {target.mention} vào xem & chat trong kênh Ticket này.")
+
+    @commands.command(name="removetic", aliases=["removeticket", "deltic", "xoatic"])
+    async def cmd_removetic(self, ctx: commands.Context, target: Optional[discord.Member | discord.Role] = None):
+        """.removetic <@user | @role> — gỡ quyền xem kênh ticket hiện tại khỏi 1 người hoặc Role."""
+        if not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        if not target:
+            return await ctx.reply("❌ Cú pháp: `.removetic @user` hoặc `.removetic @role`")
+        if not isinstance(ctx.channel, discord.TextChannel):
+            return
+        try:
+            await ctx.channel.set_permissions(
+                target,
+                view_channel=False,
+                send_messages=False,
+                reason=f"{ctx.author} gỡ khỏi ticket",
+            )
+        except discord.Forbidden:
+            return await ctx.reply("❌ Bot thiếu quyền `Quản lý kênh` để gỡ quyền khỏi kênh này.")
+        await ctx.send(f"🔒 Đã gỡ quyền xem kênh Ticket này của {target.mention}.")
+
+    @commands.command(name="ticketperm", aliases=["ticketaccess", "quyenticket", "xemticket"])
+    async def cmd_ticketperm(self, ctx: commands.Context, action: str = "", target: Optional[discord.Role | discord.Member] = None):
+        """
+        Cài đặt chính xác AI được xem Ticket của Server (hoặc chỉnh trực quan trên Web /dash -> Trong Ticket):
+          .ticketperm                     -> Xem cấu hình hiện tại
+          .ticketperm add @Role / @User   -> Thêm Role hoặc User được xem mọi Ticket
+          .ticketperm remove @Role/@User  -> Gỡ Role hoặc User khỏi danh sách xem Ticket
+          .ticketperm ping @Role          -> Bật/tắt ping Role khi có Ticket mới
+          .ticketperm sync                -> Đồng bộ quyền lên 6 danh mục Ticket ngay
+        """
+        if not ctx.guild or not is_staff(ctx.author):
+            return await ctx.reply("⛔ Chỉ Admin/Staff mới dùng được lệnh này.")
+        helpers = getattr(self.bot, "mk_helpers", {}) or {}
+        load_ta = helpers.get("load_ticket_access_config")
+        save_ta = helpers.get("save_ticket_access_config")
+        sync_cats = helpers.get("sync_ticket_categories_permissions")
+        if not load_ta or not save_ta:
+            return await ctx.reply("❌ Tính năng phân quyền Ticket chưa sẵn sàng.")
+
+        cfg = load_ta(ctx.guild.id)
+        act = (action or "").strip().lower()
+
+        if act == "sync":
+            if not (ctx.author.guild_permissions.administrator or ctx.author.id in OWNER_IDS):
+                return await ctx.reply("⛔ Chỉ Admin mới được đồng bộ quyền Danh mục Ticket.")
+            res = await sync_cats(ctx.guild) if sync_cats else {"updated": [], "failed": []}
+            return await ctx.reply(
+                f"✅ Đã đồng bộ quyền xem Ticket lên **{len(res.get('updated', []))}** danh mục"
+                + (f" ({', '.join(res['updated'])})" if res.get("updated") else "")
+                + (f"\n⚠️ Lỗi: {'; '.join(res['failed'])}" if res.get("failed") else "")
+            )
+
+        if act in ("add", "them", "remove", "xoa", "del", "ping"):
+            if not (ctx.author.guild_permissions.administrator or ctx.author.id in OWNER_IDS):
+                return await ctx.reply("⛔ Chỉ Admin mới có quyền thay đổi phân quyền xem Ticket!")
+            if target is None:
+                return await ctx.reply(f"❌ Vui lòng tag `@Role` hoặc `@User`! Ví dụ: `.ticketperm {act} @Staff`")
+            if act == "ping":
+                if not isinstance(target, discord.Role):
+                    return await ctx.reply("❌ Lệnh `ping` chỉ áp dụng cho `@Role`!")
+                p_ids = list(cfg.get("ping_role_ids") or [])
+                if target.id in p_ids:
+                    p_ids.remove(target.id)
+                    save_ta(ctx.guild.id, {"ping_role_ids": p_ids})
+                    return await ctx.reply(f"🔕 Đã tắt tự động ping {target.mention} khi có Ticket mới.")
+                p_ids.append(target.id)
+                save_ta(ctx.guild.id, {"ping_role_ids": p_ids})
+                return await ctx.reply(f"🔔 Đã bật tự động ping {target.mention} khi có Ticket mới!")
+
+            if isinstance(target, discord.Role):
+                r_ids = list(cfg.get("allowed_role_ids") or [])
+                if act in ("add", "them"):
+                    if target.id not in r_ids:
+                        r_ids.append(target.id)
+                    save_ta(ctx.guild.id, {"allowed_role_ids": r_ids})
+                    return await ctx.reply(f"✅ Đã thêm Role {target.mention} vào danh sách **được xem & hỗ trợ Ticket**! Gõ `.ticketperm sync` để áp dụng lên cả 6 danh mục cũ.")
+                else:
+                    r_ids = [x for x in r_ids if x != target.id]
+                    save_ta(ctx.guild.id, {"allowed_role_ids": r_ids})
+                    return await ctx.reply(f"🔒 Đã gỡ Role {target.mention} khỏi danh sách xem Ticket.")
+            else:
+                u_ids = list(cfg.get("allowed_user_ids") or [])
+                if act in ("add", "them"):
+                    if target.id not in u_ids:
+                        u_ids.append(target.id)
+                    save_ta(ctx.guild.id, {"allowed_user_ids": u_ids})
+                    return await ctx.reply(f"✅ Đã thêm {target.mention} vào danh sách **được xem mọi Ticket**!")
+                else:
+                    u_ids = [x for x in u_ids if x != target.id]
+                    save_ta(ctx.guild.id, {"allowed_user_ids": u_ids})
+                    return await ctx.reply(f"🔒 Đã gỡ {target.mention} khỏi danh sách xem Ticket.")
+
+        roles_txt = ", ".join(f"<@&{r}>" for r in (cfg.get("allowed_role_ids") or [])) or "`Chưa chọn riêng`"
+        users_txt = ", ".join(f"<@{u}>" for u in (cfg.get("allowed_user_ids") or [])) or "`Không có`"
+        pings_txt = ", ".join(f"<@&{r}>" for r in (cfg.get("ping_role_ids") or [])) or "`Không ping role`"
+        embed = discord.Embed(
+            title="🔒 PHÂN QUYỀN XEM & TRUY CẬP TICKET",
+            description=(
+                f"• **Role được xem Ticket:** {roles_txt}\n"
+                f"• **User đặc biệt được xem mọi Ticket:** {users_txt}\n"
+                f"• **Ping Role khi mở Ticket:** {pings_txt}\n"
+                f"• **Tự gồm Staff/Admin Role (Server Settings):** `{'Bật' if cfg.get('include_staff_admin_roles') else 'Tắt'}`\n"
+                f"• **Tự gồm Role có quyền Administrator:** `{'Bật' if cfg.get('include_admin_perm') else 'Tắt'}`\n"
+                f"• **Tự gồm Role có quyền Manage Messages:** `{'Bật' if cfg.get('include_manage_messages') else 'Tắt'}`\n"
+                f"• **Khách gửi ảnh/file:** `{'Bật' if cfg.get('customer_can_attach') else 'Tắt'}` · **Khách đổi tên:** `{'Bật' if cfg.get('customer_can_rename') else 'Tắt'}`\n"
+                f"• **Giới hạn Ticket mở / 1 khách:** `{cfg.get('max_open_per_user') or 'Không giới hạn'}`\n\n"
+                f"💡 *Lệnh nhanh:* `.ticketperm add @Role` · `.ticketperm remove @Role` · `.ticketperm ping @Role` · `.ticketperm sync`\n"
+                f"🌐 *Hoặc chỉnh trực quan bằng checkbox trên Web `/dash` → Menu & Bảng → Trong Ticket!*"
+            ),
+            color=0x2B2D31,
+        )
+        await ctx.send(embed=embed)
 
     # ---------------- Giao hàng qua DM ----------------
     @commands.command(name="dl", aliases=["giaohang"])

@@ -1018,6 +1018,11 @@ bot.mk_helpers = {
     "run_discord_backup": lambda target_channel=None, reason="manual": run_discord_backup(target_channel=target_channel, reason=reason),
     "load_ticket_panel_config": lambda: load_ticket_panel_config(),
     "save_ticket_panel_config": lambda cfg: save_ticket_panel_config(cfg),
+    "load_ticket_access_config": lambda guild_id: load_ticket_access_config(guild_id),
+    "save_ticket_access_config": lambda guild_id, raw: save_ticket_access_config(guild_id, raw),
+    "build_ticket_channel_overwrites": lambda guild, opener=None, ticket_type="buy": build_ticket_channel_overwrites(guild, opener=opener, ticket_type=ticket_type),
+    "sync_ticket_categories_permissions": lambda guild: sync_ticket_categories_permissions(guild),
+    "count_user_open_tickets": lambda guild, user_id: count_user_open_tickets(guild, user_id),
     "build_ticket_panel_embed": lambda guild=None: build_ticket_panel_embed(guild),
     "StorePriceListView": lambda guild=None: StorePriceListView(guild),
     "load_giveaway_config": lambda: load_giveaway_config(),
@@ -1977,6 +1982,251 @@ TICKET_CATEGORIES_SPEC = {
 }
 
 
+DEFAULT_TICKET_ACCESS_CONFIG: Dict[str, Any] = {
+    "allowed_role_ids": [],
+    "allowed_user_ids": [],
+    "ping_role_ids": [],
+    "include_staff_admin_roles": True,
+    "include_admin_perm": True,
+    "include_manage_messages": False,
+    "customer_can_attach": True,
+    "customer_can_rename": False,
+    "max_open_per_user": 0,
+}
+
+
+def _clean_id_list(raw: Any, limit: int = 40) -> List[int]:
+    if isinstance(raw, str):
+        tokens = re.findall(r"\d{15,25}", raw)
+    elif isinstance(raw, (list, tuple, set)):
+        tokens = []
+        for item in raw:
+            tokens.extend(re.findall(r"\d{15,25}", str(item)))
+    else:
+        tokens = []
+    out: List[int] = []
+    for tok in tokens:
+        val = int(tok)
+        if val > 0 and val not in out:
+            out.append(val)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def load_ticket_access_config(guild_id: int) -> Dict[str, Any]:
+    """Đọc cấu hình phân quyền ai được xem / truy cập Ticket cho từng server (SQLite guild_ui_configs)."""
+    cfg = dict(DEFAULT_TICKET_ACCESS_CONFIG)
+    cfg["allowed_role_ids"] = []
+    cfg["allowed_user_ids"] = []
+    cfg["ping_role_ids"] = []
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM guild_ui_configs WHERE guild_id = ? AND config_key = 'ticket_access'",
+                (int(guild_id),),
+            ).fetchone()
+            if row and row["payload_json"]:
+                data = json.loads(row["payload_json"])
+                if isinstance(data, dict):
+                    cfg["allowed_role_ids"] = _clean_id_list(data.get("allowed_role_ids"))
+                    cfg["allowed_user_ids"] = _clean_id_list(data.get("allowed_user_ids"))
+                    cfg["ping_role_ids"] = _clean_id_list(data.get("ping_role_ids"))
+                    cfg["include_staff_admin_roles"] = bool(data.get("include_staff_admin_roles", True))
+                    cfg["include_admin_perm"] = bool(data.get("include_admin_perm", True))
+                    cfg["include_manage_messages"] = bool(data.get("include_manage_messages", False))
+                    cfg["customer_can_attach"] = bool(data.get("customer_can_attach", True))
+                    cfg["customer_can_rename"] = bool(data.get("customer_can_rename", False))
+                    try:
+                        cfg["max_open_per_user"] = max(0, min(10, int(data.get("max_open_per_user") or 0)))
+                    except Exception:
+                        cfg["max_open_per_user"] = 0
+    except Exception:
+        pass
+    return cfg
+
+
+def save_ticket_access_config(guild_id: int, raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Lưu cấu hình phân quyền xem Ticket cho từng server vào SQLite guild_ui_configs."""
+    cur = load_ticket_access_config(guild_id)
+    if isinstance(raw, dict):
+        if "allowed_role_ids" in raw:
+            cur["allowed_role_ids"] = _clean_id_list(raw.get("allowed_role_ids"))
+        if "allowed_user_ids" in raw:
+            cur["allowed_user_ids"] = _clean_id_list(raw.get("allowed_user_ids"))
+        if "ping_role_ids" in raw:
+            cur["ping_role_ids"] = _clean_id_list(raw.get("ping_role_ids"))
+        for bkey in (
+            "include_staff_admin_roles",
+            "include_admin_perm",
+            "include_manage_messages",
+            "customer_can_attach",
+            "customer_can_rename",
+        ):
+            if bkey in raw:
+                cur[bkey] = bool(raw[bkey])
+        if "max_open_per_user" in raw:
+            try:
+                cur["max_open_per_user"] = max(0, min(10, int(raw.get("max_open_per_user") or 0)))
+            except Exception:
+                cur["max_open_per_user"] = 0
+
+    now = int(time.time())
+    with get_db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS guild_ui_configs (
+                guild_id INTEGER NOT NULL,
+                config_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (guild_id, config_key)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO guild_ui_configs (guild_id, config_key, payload_json, updated_at)
+            VALUES (?, 'ticket_access', ?, ?)
+            ON CONFLICT(guild_id, config_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            (int(guild_id), json.dumps(cur, ensure_ascii=False), now),
+        )
+        conn.commit()
+    return cur
+
+
+def build_ticket_channel_overwrites(
+    guild: discord.Guild,
+    opener: Optional[discord.abc.User] = None,
+    ticket_type: str = "buy",
+) -> Dict[Any, discord.PermissionOverwrite]:
+    """
+    Xây dựng bộ PermissionOverwrite chuẩn cho kênh / danh mục Ticket theo cấu hình server:
+    - Chặn @everyone xem kênh (view_channel=False)
+    - Luôn cấp quyền cho Bot và Khách mở Ticket (opener)
+    - Cấp quyền xem/nhắn cho các Role & User được cấu hình trong `ticket_access` + Staff/Admin Role
+    - Nếu server chưa chọn Role nào & chưa cài Staff/Admin Role, tự động fallback bao gồm Role có Manage Messages để tránh khóa Staff.
+    """
+    cfg = load_ticket_access_config(guild.id)
+    settings = get_guild_settings(guild.id)
+
+    staff_overwrite = discord.PermissionOverwrite(
+        view_channel=True,
+        send_messages=True,
+        read_message_history=True,
+        attach_files=True,
+        embed_links=True,
+        manage_messages=True,
+    )
+    overwrites: Dict[Any, discord.PermissionOverwrite] = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        guild.me: discord.PermissionOverwrite(
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
+            attach_files=True,
+            embed_links=True,
+            manage_channels=True,
+            manage_messages=True,
+        ),
+    }
+
+    if opener is not None:
+        can_attach = bool(cfg.get("customer_can_attach", True))
+        overwrites[opener] = discord.PermissionOverwrite(
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
+            attach_files=can_attach,
+            embed_links=can_attach,
+        )
+
+    explicit_role_ids: set[int] = set(cfg.get("allowed_role_ids") or [])
+    if cfg.get("include_staff_admin_roles", True):
+        for r_col in ("admin_role_id", "staff_role_id"):
+            rid = int(settings.get(r_col) or 0)
+            if rid > 0:
+                explicit_role_ids.add(rid)
+
+    added_any_role = False
+    for rid in explicit_role_ids:
+        role_obj = guild.get_role(rid)
+        if role_obj is not None and not role_obj.is_default():
+            overwrites[role_obj] = staff_overwrite
+            added_any_role = True
+
+    for uid in (cfg.get("allowed_user_ids") or []):
+        mem_obj = guild.get_member(uid)
+        if mem_obj is not None:
+            overwrites[mem_obj] = staff_overwrite
+
+    include_admin_perm = bool(cfg.get("include_admin_perm", True))
+    include_manage_msgs = bool(cfg.get("include_manage_messages", False))
+    # Fallback an toàn nếu server hoàn toàn chưa cài role nào cả
+    if not added_any_role and not cfg.get("allowed_user_ids"):
+        include_manage_msgs = True
+
+    for role in guild.roles:
+        if role.is_default() or role in overwrites:
+            continue
+        if (include_admin_perm and role.permissions.administrator) or (
+            include_manage_msgs and role.permissions.manage_messages
+        ):
+            overwrites[role] = staff_overwrite
+
+    return overwrites
+
+
+async def sync_ticket_categories_permissions(guild: discord.Guild) -> Dict[str, Any]:
+    """Đồng bộ quyền xem (overwrites) lên toàn bộ các Danh mục Ticket đang tồn tại trong server."""
+    settings = get_guild_settings(guild.id)
+    cat_overwrites = build_ticket_channel_overwrites(guild, opener=None)
+    updated: List[str] = []
+    failed: List[str] = []
+    seen_ids: set[int] = set()
+    for spec in TICKET_CATEGORIES_SPEC.values():
+        cid = int(settings.get(spec["col"]) or 0)
+        cat_obj = guild.get_channel(cid) if cid else None
+        if not isinstance(cat_obj, discord.CategoryChannel):
+            for c in guild.categories:
+                c_low = c.name.lower()
+                if c_low == spec["cat_name"].lower() or any(kw in c_low for kw in spec["match_keywords"]):
+                    cat_obj = c
+                    break
+        if isinstance(cat_obj, discord.CategoryChannel) and cat_obj.id not in seen_ids:
+            seen_ids.add(cat_obj.id)
+            try:
+                await cat_obj.edit(
+                    overwrites=cat_overwrites,
+                    reason="Đồng bộ phân quyền ai được xem Ticket",
+                )
+                updated.append(cat_obj.name)
+            except Exception as e:
+                failed.append(f"{cat_obj.name}: {e}")
+    return {"updated": updated, "failed": failed}
+
+
+def count_user_open_tickets(guild: discord.Guild, user_id: int) -> List[discord.TextChannel]:
+    """Liệt kê các kênh Ticket đang mở của 1 khách hàng trong server (dựa trên danh mục Ticket & topic kênh)."""
+    settings = get_guild_settings(guild.id)
+    ticket_cat_ids = {
+        int(settings.get(spec["col"]) or 0)
+        for spec in TICKET_CATEGORIES_SPEC.values()
+        if int(settings.get(spec["col"]) or 0) > 0
+    }
+    uid_token = f"({int(user_id)})"
+    found: List[discord.TextChannel] = []
+    for ch in guild.text_channels:
+        in_ticket_cat = (ch.category_id in ticket_cat_ids) if ticket_cat_ids else False
+        topic = ch.topic or ""
+        if uid_token in topic and (in_ticket_cat or "TICKET" in topic.upper()):
+            found.append(ch)
+    return found
+
+
 async def get_or_create_ticket_category(
     guild: discord.Guild, ticket_type: str = "buy"
 ) -> Optional[discord.CategoryChannel]:
@@ -2009,19 +2259,9 @@ async def get_or_create_ticket_category(
                 conn.commit()
             return cat
 
-    # Tự động tạo Category mới nếu chưa có
+    # Tự động tạo Category mới nếu chưa có (áp dụng phân quyền từ ticket_access)
     try:
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(view_channel=False),
-            guild.me: discord.PermissionOverwrite(
-                view_channel=True, send_messages=True, manage_channels=True, manage_messages=True
-            ),
-        }
-        for role in guild.roles:
-            if role.permissions.manage_messages or role.permissions.administrator:
-                overwrites[role] = discord.PermissionOverwrite(
-                    view_channel=True, send_messages=True, read_message_history=True
-                )
+        overwrites = build_ticket_channel_overwrites(guild, opener=None, ticket_type=ticket_type)
         new_cat = await guild.create_category(
             name=cat_name,
             overwrites=overwrites,
@@ -2158,23 +2398,21 @@ async def create_store_ticket_channel(
         await interaction.response.defer(ephemeral=True)
 
     spec = TICKET_CATEGORIES_SPEC.get(ticket_type, TICKET_CATEGORIES_SPEC["buy"])
+    access_cfg = load_ticket_access_config(guild.id)
+    max_open = int(access_cfg.get("max_open_per_user") or 0)
+    if max_open > 0 and not _is_ticket_staff(user):
+        open_chs = count_user_open_tickets(guild, user.id)
+        if len(open_chs) >= max_open:
+            ch_list = ", ".join(c.mention for c in open_chs[:5])
+            return await interaction.followup.send(
+                f"⚠️ Bạn đang có **{len(open_chs)}/{max_open}** Ticket đang mở ({ch_list}). Vui lòng tiếp tục trong kênh cũ hoặc đợi đóng trước khi mở Ticket mới!",
+                ephemeral=True,
+            )
+
     target_category = await get_or_create_ticket_category(guild, ticket_type)
 
-    # Phân quyền kênh kín: chỉ khách hàng, bot và Admin/Staff thấy
-    overwrites = {
-        guild.default_role: discord.PermissionOverwrite(view_channel=False),
-        user: discord.PermissionOverwrite(
-            view_channel=True, send_messages=True, read_message_history=True, attach_files=True
-        ),
-        guild.me: discord.PermissionOverwrite(
-            view_channel=True, send_messages=True, manage_channels=True, manage_messages=True
-        ),
-    }
-    for role in guild.roles:
-        if role.permissions.manage_messages or role.permissions.administrator:
-            overwrites[role] = discord.PermissionOverwrite(
-                view_channel=True, send_messages=True, read_message_history=True
-            )
+    # Phân quyền kênh kín theo cấu hình `ticket_access` của từng server
+    overwrites = build_ticket_channel_overwrites(guild, opener=user, ticket_type=ticket_type)
 
     clean_username = re.sub(r"[^a-z0-9]", "", user.name.lower())[:10] or "khach"
     ticket_num = random.randint(1000, 9999)
@@ -2234,11 +2472,12 @@ class RenameTicketModal(ui.Modal, title="✏️ Đổi Tên Kênh Ticket"):
     )
 
     async def on_submit(self, interaction: discord.Interaction):
-        is_staff = interaction.user.guild_permissions.manage_messages or interaction.user.guild_permissions.administrator
+        is_staff = _is_ticket_staff(interaction.user)
         is_author = str(interaction.user.id) in (interaction.channel.topic or "")
-        if not (is_staff or is_author):
+        allow_cust_rename = bool(load_ticket_access_config(interaction.guild_id).get("customer_can_rename", False))
+        if not (is_staff or (is_author and allow_cust_rename)):
             return await interaction.response.send_message(
-                "❌ Chỉ Nhân viên / Admin hoặc Người tạo Ticket mới có quyền đổi tên kênh!", ephemeral=True
+                "❌ Chỉ Nhân viên / Admin mới có quyền đổi tên kênh Ticket!", ephemeral=True
             )
 
         raw_val = self.new_name.value.strip().replace(" ", "-")
@@ -3759,6 +3998,14 @@ def build_ticket_welcome_embed(
 
     ping_tpl = re_fn(cfg.get("welcome_ping", "{user}")).strip()
     ping_txt = ping_tpl.replace("{user}", user.mention) if ping_tpl else user.mention
+    if guild is not None:
+        try:
+            p_roles = load_ticket_access_config(guild.id).get("ping_role_ids") or []
+            role_mentions = [f"<@&{rid}>" for rid in p_roles if guild.get_role(rid) and f"<@&{rid}>" not in ping_txt]
+            if role_mentions:
+                ping_txt = f"{ping_txt} {' '.join(role_mentions)}".strip()
+        except Exception:
+            pass
     return ping_txt, emb
 
 
@@ -8325,14 +8572,7 @@ async def cmd_createticket(ctx: commands.Context, category_name: str = None, *, 
     spec = TICKET_CATEGORIES_SPEC[t_type]
     target_category = await get_or_create_ticket_category(guild, t_type)
 
-    overwrites = {
-        guild.default_role: discord.PermissionOverwrite(view_channel=False),
-        user: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
-        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True),
-    }
-    for role in guild.roles:
-        if role.permissions.manage_messages or role.permissions.administrator:
-            overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+    overwrites = build_ticket_channel_overwrites(guild, opener=user, ticket_type=t_type)
 
     clean_username = re.sub(r"[^a-z0-9]", "", user.name.lower())[:10] or "khach"
     ticket_num = random.randint(1000, 9999)
@@ -13889,8 +14129,15 @@ async def start_webserver():
         except Exception as e_dash:
             print(f"⚠️ [DASHBOARD] Không thể kích hoạt Dashboard: {e_dash}")
 
-        # Tích hợp StreamFarming Central Host (chỉ kích hoạt khi ENABLE_STREAMFARM=1/true/yes)
-        if os.getenv("ENABLE_STREAMFARM", "0").strip().lower() in ("1", "true", "yes"):
+        # Tích hợp StreamFarming Central Host: tự động bật nếu tồn tại thư mục streamfarm/ (trừ khi ENABLE_STREAMFARM=0)
+        _sf_env = os.getenv("ENABLE_STREAMFARM", "").strip().lower()
+        _sf_entry = os.path.join(os.path.dirname(os.path.abspath(__file__)), "streamfarm", "central-host", "src", "index.js")
+        _should_start_sf = (
+            _sf_env in ("1", "true", "yes", "on")
+            if _sf_env in ("0", "false", "no", "off", "1", "true", "yes", "on")
+            else os.path.isfile(_sf_entry)
+        )
+        if _should_start_sf:
             try:
                 from streamfarm_bridge import register_streamfarm_bridge
                 register_streamfarm_bridge(app, bot)

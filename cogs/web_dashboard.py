@@ -1088,6 +1088,59 @@ async def h_ui_icons_reset(request: web.Request):
     return web.json_response({"ok": True, "guild_id": str(g.id), "icons": items})
 
 
+# ---------- TICKET ACCESS CONTROL API (WHO CAN VIEW TICKETS) ----------
+async def h_ticket_access_get(request: web.Request):
+    g = _guild(request)
+    h = _helpers(_bot(request))
+    load_ta = h.get("load_ticket_access_config")
+    cfg = load_ta(g.id) if load_ta else {}
+    return web.json_response({
+        "ok": True,
+        "guild_id": str(g.id),
+        "config": {
+            **cfg,
+            "allowed_role_ids": [str(x) for x in (cfg.get("allowed_role_ids") or [])],
+            "allowed_user_ids": [str(x) for x in (cfg.get("allowed_user_ids") or [])],
+            "ping_role_ids": [str(x) for x in (cfg.get("ping_role_ids") or [])],
+        },
+    })
+
+
+async def h_ticket_access_put(request: web.Request):
+    g = _guild(request)
+    h = _helpers(_bot(request))
+    save_ta = h.get("save_ticket_access_config")
+    if not save_ta:
+        return _err("Chức năng phân quyền Ticket chưa sẵn sàng")
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("JSON không hợp lệ")
+    if not isinstance(body, dict):
+        return _err("Dữ liệu không hợp lệ")
+    saved = save_ta(g.id, body)
+    return web.json_response({
+        "ok": True,
+        "guild_id": str(g.id),
+        "config": {
+            **saved,
+            "allowed_role_ids": [str(x) for x in (saved.get("allowed_role_ids") or [])],
+            "allowed_user_ids": [str(x) for x in (saved.get("allowed_user_ids") or [])],
+            "ping_role_ids": [str(x) for x in (saved.get("ping_role_ids") or [])],
+        },
+    })
+
+
+async def h_ticket_access_sync(request: web.Request):
+    g = _guild(request)
+    h = _helpers(_bot(request))
+    sync_fn = h.get("sync_ticket_categories_permissions")
+    if not sync_fn:
+        return _err("Chức năng đồng bộ danh mục Ticket chưa sẵn sàng")
+    res = await sync_fn(g)
+    return web.json_response({"ok": True, **res})
+
+
 # ---------- SEPAY & BANK API ----------
 async def h_sepay_get(request: web.Request):
     g = _guild(request)
@@ -3966,6 +4019,9 @@ def register_dashboard(app: web.Application, bot: commands.Bot) -> None:
     r.add_get("/api/guild/{gid}/ui-icons", h_ui_icons_get)
     r.add_put("/api/guild/{gid}/ui-icons", h_ui_icons_put)
     r.add_post("/api/guild/{gid}/ui-icons/reset", h_ui_icons_reset)
+    r.add_get("/api/guild/{gid}/ticket-access", h_ticket_access_get)
+    r.add_put("/api/guild/{gid}/ticket-access", h_ticket_access_put)
+    r.add_post("/api/guild/{gid}/ticket-access/sync-categories", h_ticket_access_sync)
     r.add_get("/api/guild/{gid}/legit-status", h_legit_status)
     r.add_post("/api/guild/{gid}/legit-sync", h_legit_sync)
     r.add_post("/api/guild/{gid}/settings", h_set_settings)

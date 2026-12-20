@@ -2080,11 +2080,93 @@ async function renderTicketPanel(v){
 }
 
 async function renderTicketInside(v){
-  const res = await api('/menus-ui-config');
+  const [res, taRes] = await Promise.all([
+    api('/menus-ui-config'),
+    api('/guild/' + S.gid + '/ticket-access').catch(()=>({config:{}}))
+  ]);
   const cfg = res.config || {};
   const ti = cfg.ticket_inside || {};
   const btns = ti.buttons || {};
   const war = cfg.warranty || {};
+  const ta = taRes.config || {};
+
+  // --- Ticket Access Control (Ai được xem & tương tác Ticket?) ---
+  const guildRoles = (S.guild?.roles || []).filter(r => r && r.id && r.name !== '@everyone');
+  const selAllowedRoles = new Set((ta.allowed_role_ids || []).map(String));
+  const selPingRoles = new Set((ta.ping_role_ids || []).map(String));
+  const fAllowedUsers = el('input',{type:'text',placeholder:'VD: 944428607642664972, 1034425910327259136 (cách nhau dấu phẩy)',value:(ta.allowed_user_ids||[]).join(', ')});
+  const chkIncStaff = el('input',{type:'checkbox'}); chkIncStaff.checked = ta.include_staff_admin_roles !== false;
+  const chkIncAdmin = el('input',{type:'checkbox'}); chkIncAdmin.checked = ta.include_admin_perm !== false;
+  const chkIncMod = el('input',{type:'checkbox'}); chkIncMod.checked = Boolean(ta.include_manage_messages);
+  const chkCustAttach = el('input',{type:'checkbox'}); chkCustAttach.checked = ta.customer_can_attach !== false;
+  const chkCustRename = el('input',{type:'checkbox'}); chkCustRename.checked = Boolean(ta.customer_can_rename);
+  const fMaxOpen = el('input',{type:'number',class:'mono',min:'0',max:'10',value:String(ta.max_open_per_user||0),style:'max-width:110px'});
+
+  function makeRolePillPicker(selectedSet, emptyHint){
+    if (!guildRoles.length) return el('div',{class:'hint'}, emptyHint || 'Chưa tải được danh sách Role của server.');
+    const wrap = el('div',{style:'display:flex;flex-wrap:wrap;gap:6px;max-height:132px;overflow:auto;padding:8px;border:1px solid var(--bd);border-radius:8px;background:#0c0c0f'});
+    guildRoles.forEach(r => {
+      const rid = String(r.id);
+      const cb = el('input',{type:'checkbox',style:'width:auto;margin:0'});
+      cb.checked = selectedSet.has(rid);
+      cb.onchange = () => { if (cb.checked) selectedSet.add(rid); else selectedSet.delete(rid); };
+      const pill = el('label',{class:'chk',style:'margin:0;padding:4px 8px;border:1px solid var(--bd);border-radius:999px;background:#15151a;font-size:12px;cursor:pointer'}, cb, '@' + r.name);
+      wrap.append(pill);
+    });
+    return wrap;
+  }
+
+  function collectTicketAccess(){
+    return {
+      allowed_role_ids: Array.from(selAllowedRoles),
+      allowed_user_ids: fAllowedUsers.value.trim(),
+      ping_role_ids: Array.from(selPingRoles),
+      include_staff_admin_roles: chkIncStaff.checked,
+      include_admin_perm: chkIncAdmin.checked,
+      include_manage_messages: chkIncMod.checked,
+      customer_can_attach: chkCustAttach.checked,
+      customer_can_rename: chkCustRename.checked,
+      max_open_per_user: parseInt(fMaxOpen.value||'0', 10) || 0
+    };
+  }
+
+  const accessCard = el('div',{class:'card'},
+    el('h2',{},'🔒 Phân Quyền Ai Được Xem & Hỗ Trợ Ticket (Riêng từng Server)'),
+    el('div',{class:'hint',style:'margin-bottom:10px'},'Chủ động chọn chính xác những Role / User được nhìn thấy & chat trong kênh Ticket kín (ngoài Khách mở Ticket và Bot). Có thể đồng bộ ngay quyền này lên cả 6 danh mục Ticket hiện có.'),
+    el('div',{class:'grid g2'},
+      el('div',{},
+        el('label',{},'Các Role được xem & hỗ trợ Ticket'),
+        makeRolePillPicker(selAllowedRoles, 'Server chưa có Role phụ.')
+      ),
+      el('div',{},
+        el('label',{},'Các Role tự động được Ping khi có Ticket mới'),
+        makeRolePillPicker(selPingRoles, 'Server chưa có Role phụ.')
+      )
+    ),
+    el('div',{class:'grid g2',style:'margin-top:10px'},
+      el('div',{}, el('label',{},'User ID đặc biệt được xem mọi Ticket (tùy chọn)'), fAllowedUsers),
+      el('div',{}, el('label',{},'Giới hạn số Ticket mở cùng lúc / 1 khách (0 = không giới hạn)'), fMaxOpen)
+    ),
+    el('div',{style:'display:flex;flex-wrap:wrap;gap:14px;margin-top:10px'},
+      el('label',{class:'chk'}, chkIncStaff, 'Tự gồm Staff/Admin Role (cài ở Tổng quan)'),
+      el('label',{class:'chk'}, chkIncAdmin, 'Tự gồm Role có quyền Administrator'),
+      el('label',{class:'chk'}, chkIncMod, 'Tự gồm Role có quyền Manage Messages'),
+      el('label',{class:'chk'}, chkCustAttach, 'Cho khách gửi ảnh/file trong Ticket'),
+      el('label',{class:'chk'}, chkCustRename, 'Cho khách tự đổi tên phòng Ticket')
+    ),
+    el('div',{class:'row',style:'margin-top:12px'},
+      el('button',{class:'btn fit',type:'button',onclick:async()=>{
+        await api('/guild/' + S.gid + '/ticket-access', 'PUT', collectTicketAccess());
+        toast('Đã lưu phân quyền ai được xem Ticket!');
+      }},'Lưu phân quyền Ticket'),
+      el('button',{class:'btn ghost fit',type:'button',onclick:async()=>{
+        await api('/guild/' + S.gid + '/ticket-access', 'PUT', collectTicketAccess());
+        const sr = await api('/guild/' + S.gid + '/ticket-access/sync-categories', 'POST', {});
+        toast('Đã đồng bộ quyền lên ' + (sr.updated||[]).length + ' danh mục Ticket!');
+      }},'Đồng bộ quyền lên 6 Danh mục Ticket ngay')
+    )
+  );
+
   const fPing=el('input',{type:'text',value:ti.welcome_ping||'{user}'});
   const fWaitEm=makeEmojiField(ti.status_waiting_emoji||'⏳','Icon chờ nhận');
   const fWait=el('input',{type:'text',value:ti.status_waiting_text||'Đang chờ nhân viên tiếp nhận'});
@@ -2119,6 +2201,7 @@ async function renderTicketInside(v){
   const toolEditors = toolKeys.map(mkBtnRow);
 
   v.replaceChildren(
+    accessCard,
     el('div',{class:'grid g2'},
       el('div',{class:'card'},
         el('h2',{},'Phòng Ticket & Trạng Thái'),

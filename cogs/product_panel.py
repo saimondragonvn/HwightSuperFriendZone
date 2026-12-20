@@ -506,27 +506,37 @@ async def create_private_purchase_ticket(
         return None
 
     target_category = None
+    build_ow_fn = None
+    load_ta_fn = None
     try:
-        from bot import get_or_create_ticket_category, TicketControlView
+        from bot import (
+            get_or_create_ticket_category,
+            TicketControlView,
+            build_ticket_channel_overwrites as build_ow_fn,
+            load_ticket_access_config as load_ta_fn,
+        )
         target_category = await get_or_create_ticket_category(guild, ticket_type)
     except Exception:
         TicketControlView = None
 
-    # Phân quyền kênh kín
-    overwrites = {
-        guild.default_role: discord.PermissionOverwrite(view_channel=False),
-        user: discord.PermissionOverwrite(
-            view_channel=True, send_messages=True, read_message_history=True, attach_files=True
-        ),
-        guild.me: discord.PermissionOverwrite(
-            view_channel=True, send_messages=True, manage_channels=True, manage_messages=True
-        ),
-    }
-    for role in guild.roles:
-        if role.permissions.manage_messages or role.permissions.administrator:
-            overwrites[role] = discord.PermissionOverwrite(
-                view_channel=True, send_messages=True, read_message_history=True
-            )
+    # Phân quyền kênh kín theo cấu hình `ticket_access` của từng server
+    if build_ow_fn:
+        overwrites = build_ow_fn(guild, opener=user, ticket_type=ticket_type)
+    else:
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            user: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True, attach_files=True
+            ),
+            guild.me: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, manage_channels=True, manage_messages=True
+            ),
+        }
+        for role in guild.roles:
+            if role.permissions.manage_messages or role.permissions.administrator:
+                overwrites[role] = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True, read_message_history=True
+                )
 
     clean_p_name = re.sub(r"[^a-zA-Z0-9]", "", product.get("id", "item"))[:8]
     clean_username = re.sub(r"[^a-z0-9]", "", user.name.lower())[:8] or "khach"
@@ -575,9 +585,19 @@ async def create_private_purchase_ticket(
     )
     embed.set_footer(text=f"{guild.name} - Uy Tín Tạo Nên Thương Hiệu")
 
+    ping_txt = user.mention
+    if load_ta_fn:
+        try:
+            p_roles = load_ta_fn(guild.id).get("ping_role_ids") or []
+            role_mentions = [f"<@&{rid}>" for rid in p_roles if guild.get_role(rid)]
+            if role_mentions:
+                ping_txt = f"{ping_txt} {' '.join(role_mentions)}"
+        except Exception:
+            pass
+
     view = TicketControlView(guild=guild) if TicketControlView else TicketDetailView(product=product, ticket_code=f"TICKET{ticket_num}")
     await ticket_channel.send(
-        content=user.mention,
+        content=ping_txt,
         embed=embed,
         view=view,
     )
