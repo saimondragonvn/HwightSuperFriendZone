@@ -406,6 +406,7 @@ async def _proxy_http(request: web.Request, target_path: str) -> web.StreamRespo
     body = await request.read()
     client_session: aiohttp.ClientSession = request.app["sf_proxy_session"]
 
+    proxy_timeout = 560 if target_path.endswith("/ssh-provision") else 195
     try:
         async with client_session.request(
             request.method,
@@ -413,7 +414,7 @@ async def _proxy_http(request: web.Request, target_path: str) -> web.StreamRespo
             headers=headers,
             data=body if body else None,
             allow_redirects=False,
-            timeout=aiohttp.ClientTimeout(total=195),
+            timeout=aiohttp.ClientTimeout(total=proxy_timeout),
         ) as upstream_resp:
             raw = await upstream_resp.read()
             resp = web.Response(status=upstream_resp.status, body=raw)
@@ -424,6 +425,18 @@ async def _proxy_http(request: web.Request, target_path: str) -> web.StreamRespo
             for cookie_val in upstream_resp.headers.getall("Set-Cookie", []):
                 resp.headers.add("Set-Cookie", cookie_val)
             return resp
+    except asyncio.TimeoutError:
+        return web.json_response(
+            {
+                "ok": False,
+                "timeout": True,
+                "error": (
+                    f"Cổng proxy tạm quá thời gian chờ ({proxy_timeout}s), nhưng tiến trình cài đặt ngầm "
+                    "vẫn có thể đang chạy tiếp trên VPS — hãy tiếp tục theo dõi log live bên dưới."
+                ),
+            },
+            status=504,
+        )
     except aiohttp.ClientError:
         return web.json_response(
             {

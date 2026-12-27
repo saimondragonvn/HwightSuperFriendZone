@@ -1420,8 +1420,13 @@
       if (/Sai mật khẩu|Đăng nhập SSH thất bại|Authentication/i.test(err.message || '')) {
         $('ssh-password').value = '';
       }
-      appendSshLogLine(`[LOI] ${err.message}`);
-      toast(err.message, 'error');
+      if (/HTTP\s*(504|502|524)|Gateway Timeout|quá thời gian chờ/i.test(err.message || '')) {
+        appendSshLogLine(`[SSH WARN] Phản hồi HTTP tạm timeout (${err.message}). Tiến trình cài đặt ngầm vẫn có thể đang chạy tiếp — hãy theo dõi log live phía trên hoặc chờ 1–2 phút rồi kiểm tra trạng thái VPS.`);
+        toast('Cổng proxy tạm timeout, nhưng cài đặt ngầm vẫn đang chạy tiếp — xem log live!', 'warn');
+      } else {
+        appendSshLogLine(`[LOI] ${err.message}`);
+        toast(err.message, 'error');
+      }
     } finally {
       btn.disabled = false;
       btn.textContent = 'Bắt Đầu Cài Tự Động Qua SSH';

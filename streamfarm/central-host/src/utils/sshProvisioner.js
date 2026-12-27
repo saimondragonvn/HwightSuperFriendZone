@@ -293,6 +293,7 @@ EXT_IP="$(get_ext_ip)"
 if [ -z "$EXT_IP" ] && [ -n "$CHANGEIP_BIN" ]; then
   echo "[INFO] VPS moi chua co mang Internet -> Tu dong chay changeip (thu lan luot 1, 2, 3, 4)..."
   for CH in 1 2 3 4; do
+    echo "[INFO] Dang thu changeip (#$CH) de bat Internet..."
     run_changeip_choice "$CHANGEIP_BIN" "$CH"
     sleep 4
     EXT_IP="$(get_ext_ip)"
@@ -318,6 +319,7 @@ elif [ -n "$CHANGEIP_BIN" ]; then
   echo "[WARN] IP hien tai ($EXT_IP) dang bi Discord/Cloudflare chan (HTTP $DC_CODE) -> Tu dong chay changeip tim IP sach..."
   OLD_IP="$EXT_IP"
   for CH in 1 2 3 4; do
+    echo "[INFO] Dang thu changeip (#$CH) tim IP sach Discord..."
     run_changeip_choice "$CHANGEIP_BIN" "$CH"
     sleep 4
     NEW_IP="$(get_ext_ip)"
@@ -589,9 +591,9 @@ function connectSshSession({
   port,
   username,
   password,
-  readyTimeoutMs = 30000,
-  keepaliveIntervalMs = 20000,
-  keepaliveCountMax = 12,
+  readyTimeoutMs = 25000,
+  keepaliveIntervalMs = 10000,
+  keepaliveCountMax = 4,
 }) {
   return new Promise((resolve, reject) => {
     const conn = new SshClient();
@@ -648,16 +650,21 @@ function connectSshSession({
   });
 }
 
-function execDetachedLaunch(conn, runId, script) {
+function execDetachedLaunch(conn, runId, script, launchTimeoutMs = 45000) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let launchedPid = 0;
     let stdoutRem = '';
     let stderrBuf = '';
 
+    const launchTimer = setTimeout(() => {
+      fail(new Error(`Quá ${Math.round(launchTimeoutMs / 1000)}s khi nạp script qua cổng NAT hiện tại`));
+    }, launchTimeoutMs);
+
     const fail = (err) => {
       if (settled) return;
       settled = true;
+      clearTimeout(launchTimer);
       conn.removeListener('error', onConnError);
       conn.removeListener('close', onConnClose);
       reject(err);
@@ -666,6 +673,7 @@ function execDetachedLaunch(conn, runId, script) {
     const succeed = (pid) => {
       if (settled) return;
       settled = true;
+      clearTimeout(launchTimer);
       conn.removeListener('error', onConnError);
       conn.removeListener('close', onConnClose);
       resolve(pid);
@@ -817,9 +825,9 @@ async function provisionVpsOverSsh({
   timeoutMs = 480000,
   maxAttempts = 4,
   retryDelayMs = 2500,
-  readyTimeoutMs = 30000,
-  keepaliveIntervalMs = 20000,
-  keepaliveCountMax = 12,
+  readyTimeoutMs = 25000,
+  keepaliveIntervalMs = 10000,
+  keepaliveCountMax = 4,
   inlineBundle = false,
   getAgentConnectedAt,
   onLog,

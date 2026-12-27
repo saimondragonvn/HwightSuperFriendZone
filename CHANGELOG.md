@@ -2,6 +2,17 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.11.1] — 2026-12-27 15:57:26
+- **Release**: `v1.11.1 — Tang-timeout-proxy-ssh-provision-len-560s (2026-12-27)`
+- **Level / Type**: `PATCH` / `fix` (from `v1.11.0`)
+- **Summary**: Tang timeout proxy /ssh-provision len 560s (het HTTP 504) va rut ngan failover NAT SSH tu 240s xuong 40s
+- **Diff Stat**: `4 files changed, 38 insertions(+), 10 deletions(-)`
+- **Key Files**:
+- ~ `.env.example` (modified)
+- ~ `streamfarm/central-host/src/utils/sshProvisioner.js` (modified)
+- ~ `streamfarm/central-host/src/web/public/app.js` (modified)
+- ~ `streamfarm_bridge.py` (modified)
+
 ## [v1.11.0] — 2026-12-27 15:22:50
 - **Release**: `v1.11.0 — Dong-bo-co-che-dang-nhap-mail (2026-12-27)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.10.1`)
