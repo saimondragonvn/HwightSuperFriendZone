@@ -44,6 +44,34 @@ function upsertEnvKey(content, key, value) {
   return trimmed ? `${trimmed}\n${line}\n` : `${line}\n`;
 }
 
+function writeEnvAtomically(envPath, content) {
+  const envDir = path.dirname(envPath);
+  if (!fs.existsSync(envDir)) {
+    fs.mkdirSync(envDir, { recursive: true });
+  }
+  const tmpPath = `${envPath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, envPath);
+  try {
+    fs.chmodSync(envPath, 0o600);
+  } catch {
+    // Windows không cần chmod
+  }
+}
+
+function clearSessionFile(config) {
+  const sessionPath = resolveToolFile(config.toolDir, config.sessionFileToClear || 'data/sessions.json');
+  if (sessionPath && fs.existsSync(sessionPath)) {
+    try {
+      fs.unlinkSync(sessionPath);
+      return true;
+    } catch {
+      // ignore if already removed
+    }
+  }
+  return false;
+}
+
 function updateTokenFiles(config, { mainToken, altToken = '' }) {
   const cleanMain = String(mainToken || '').trim().replace(/^["']+|["']+$/g, '');
   if (!cleanMain || /[\r\n\s]/.test(cleanMain) || cleanMain.length < 30) {
@@ -51,11 +79,6 @@ function updateTokenFiles(config, { mainToken, altToken = '' }) {
   }
 
   const envPath = resolveToolFile(config.toolDir, config.tokenEnvFile || '.env');
-  const envDir = path.dirname(envPath);
-  if (!fs.existsSync(envDir)) {
-    fs.mkdirSync(envDir, { recursive: true });
-  }
-
   let content = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
   content = upsertEnvKey(content, config.mainTokenKey || 'MAIN_TOKEN', cleanMain);
 
@@ -67,30 +90,33 @@ function updateTokenFiles(config, { mainToken, altToken = '' }) {
     content = upsertEnvKey(content, config.altTokenKey || 'ALT_TOKEN', cleanAlt);
   }
 
-  // Ghi nguyên tử (atomic write) để không bao giờ làm hỏng file .env nếu VPS sập điện giữa chừng
-  const tmpPath = `${envPath}.tmp.${process.pid}`;
-  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpPath, envPath);
-  try {
-    fs.chmodSync(envPath, 0o600);
-  } catch {
-    // Windows không cần chmod
-  }
-
-  // Xóa file sessions.json cũ (khớp quy trình doitoken.sh của StreamFarming)
-  const sessionPath = resolveToolFile(config.toolDir, config.sessionFileToClear || 'data/sessions.json');
-  let clearedSession = false;
-  if (sessionPath && fs.existsSync(sessionPath)) {
-    try {
-      fs.unlinkSync(sessionPath);
-      clearedSession = true;
-    } catch {
-      // ignore if already removed
-    }
-  }
+  writeEnvAtomically(envPath, content);
+  const clearedSession = clearSessionFile(config);
 
   return {
     envPath,
+    clearedSession,
+  };
+}
+
+function updateRoleTokenFile(config, { role = 'MAIN', token }) {
+  const normRole = String(role || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+  const cleanToken = String(token || '').trim().replace(/^["']+|["']+$/g, '');
+  if (!cleanToken || /[\r\n\s]/.test(cleanToken) || cleanToken.length < 30) {
+    throw new Error(`${normRole}_TOKEN mới không hợp lệ.`);
+  }
+
+  const envPath = resolveToolFile(config.toolDir, config.tokenEnvFile || '.env');
+  let content = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+  const targetKey = normRole === 'ALT' ? config.altTokenKey || 'ALT_TOKEN' : config.mainTokenKey || 'MAIN_TOKEN';
+  content = upsertEnvKey(content, targetKey, cleanToken);
+
+  writeEnvAtomically(envPath, content);
+  const clearedSession = clearSessionFile(config);
+
+  return {
+    envPath,
+    role: normRole,
     clearedSession,
   };
 }
@@ -99,4 +125,5 @@ module.exports = {
   resolveToolFile,
   readExistingTokensForRedaction,
   updateTokenFiles,
+  updateRoleTokenFile,
 };

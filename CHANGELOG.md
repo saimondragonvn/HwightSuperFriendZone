@@ -2,6 +2,34 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.11.0] — 2026-12-27 15:22:50
+- **Release**: `v1.11.0 — Dong-bo-co-che-dang-nhap-mail (2026-12-27)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.10.1`)
+- **Summary**: Dong bo co che dang nhap Mail/Pass + 2FA Web Portal vao streamfarm va mo route /portal tren streamfarm_bridge.py
+- **Diff Stat**: `24 files changed, 3021 insertions(+), 311 deletions(-)`
+- **Key Files**:
+- + `streamfarm/central-host/src/web/public/portal.html` (added)
+- + `streamfarm/central-host/src/web/public/portal.js` (added)
+- + `streamfarm/vps-agent/src/discordAuth.js` (added)
+- ~ `mcp_host_bridge.py` (modified)
+- ~ `streamfarm/central-host/.env.example` (modified)
+- ~ `streamfarm/central-host/src/bot/dmNotifier.js` (modified)
+- ~ `streamfarm/central-host/src/bot/interactionHandler.js` (modified)
+- ~ `streamfarm/central-host/src/bot/panelV2.js` (modified)
+- ~ `streamfarm/central-host/src/db/database.js` (modified)
+- ~ `streamfarm/central-host/src/hub/agentHub.js` (modified)
+- ~ `streamfarm/central-host/src/utils/installScript.js` (modified)
+- ~ `streamfarm/central-host/src/utils/security.js` (modified)
+- ~ `streamfarm/central-host/src/utils/sshProvisioner.js` (modified)
+- ~ `streamfarm/central-host/src/web/public/app.js` (modified)
+- ~ `streamfarm/central-host/src/web/public/index.html` (modified)
+- ~ `streamfarm/central-host/src/web/server.js` (modified)
+- ~ `streamfarm/streambadge-source.tar.gz` (modified)
+- ~ `streamfarm/vps-agent/agent.config.example.json` (modified)
+- ~ `streamfarm/vps-agent/install-vps.sh` (modified)
+- ~ `streamfarm/vps-agent/src/index.js` (modified)
+- ... and 7 additional file(s)
+
 ## [v1.10.1] — 2026-12-20 11:14:18
 - **Release**: `v1.10.1 — Bat-lai-tu-dong-streamfarm-tren-katabump (2026-12-20)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.10.0`)

@@ -339,8 +339,9 @@
                 <button type="button" class="btn btn-secondary btn-xs" data-act="stream" data-tag="${escapeHtml(n.vps_tag)}">Stream / Ảnh</button>
                 <button type="button" class="btn btn-secondary btn-xs" data-act="rotate-ip" data-tag="${escapeHtml(n.vps_tag)}">Xoay IP</button>
                 <button type="button" class="btn btn-success-outline btn-xs" data-act="renew" data-tag="${escapeHtml(n.vps_tag)}">Gửi Gia Hạn</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-act="portal" data-tag="${escapeHtml(n.vps_tag)}">Link Khách</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-act="logs" data-tag="${escapeHtml(n.vps_tag)}">Log</button>
-                <button type="button" class="btn btn-ghost btn-xs" data-act="token" data-tag="${escapeHtml(n.vps_tag)}">Token</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-act="token" data-tag="${escapeHtml(n.vps_tag)}">Token / Login</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-act="restart" data-tag="${escapeHtml(n.vps_tag)}">Restart</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-act="edit" data-tag="${escapeHtml(n.vps_tag)}">Sửa</button>
                 <button type="button" class="btn btn-danger-outline btn-xs" data-act="delete" data-tag="${escapeHtml(n.vps_tag)}">Xóa</button>
@@ -417,19 +418,23 @@
   function classifyLogLine(entry) {
     const line = typeof entry === 'string' ? entry : entry.line || '';
     const upper = line.toUpperCase();
-    if (
-      entry.isTokenDie ||
-      /TOKEN_DIE|HTTP 401|PREFLIGHT BLOCKED|4004|INVALID TOKEN|ANTI-RESET|SAFE STAND-BY/.test(upper)
-    ) {
+    const isRateLimit = /HTTP 429|RATE LIMIT|RATE-GUARD|PREFLIGHT RATE-LIMIT|CLOUDFLARE|ERROR CODE:\s*1015/.test(upper);
+    const isStrictTokenDie =
+      /TOKEN_DIE|HTTP 401|401:\s*UNAUTHORIZED|INVALID TOKEN|ANTI-RESET|SAFE STAND-BY|MÃ ĐÓNG NGUY HIỂM 4004|CLOSE CODE 4004|CODE=40002/.test(
+        upper
+      ) ||
+      (/PREFLIGHT BLOCKED/.test(upper) && !isRateLimit);
+
+    if (entry.isTokenDie || isStrictTokenDie) {
       return 'is-token-die';
     }
-    if (entry.isError || /\[ERR|ERROR|CRASH|FATAL|UNCAUGHT|EXCEPTION/.test(upper)) {
-      return 'is-error';
-    }
-    if (/\[WARN|WARN|RATE-GUARD/.test(upper)) {
+    if (isRateLimit || /\[WARN\]|\[SSH WARN\]|\[AUTO-CHANGEIP\]/.test(upper)) {
       return 'is-warn';
     }
-    if (/\[OK|SUCCESS|ĐĂNG NHẬP THÀNH CÔNG|PREFLIGHT OK/.test(upper)) {
+    if (entry.isError || /\[ERR\b|\[ERR\]|ERROR:|CRASH|FATAL|UNCAUGHT|EXCEPTION/.test(upper)) {
+      return 'is-error';
+    }
+    if (/\[OK\b|\[OK\]|SUCCESS|ĐĂNG NHẬP THÀNH CÔNG|PREFLIGHT OK|SẠCH/.test(upper)) {
       return 'is-ok';
     }
     return '';
@@ -500,12 +505,19 @@
     }
     try {
       const data = await api(`/api/vps/${encodeURIComponent(vpsTag)}/logs?lines=40`);
-      const list = (data.lines || []).map((line) => ({
-        vps_tag: vpsTag,
-        line,
-        isError: /ERR|ERROR|CRASH|FATAL/i.test(line),
-        isTokenDie: /401|4004|TOKEN_DIE|PREFLIGHT BLOCKED|INVALID TOKEN/i.test(line),
-      }));
+      const list = (data.lines || []).map((line) => {
+        const isRateLimit = /HTTP 429|RATE LIMIT|RATE-GUARD|PREFLIGHT RATE-LIMIT/i.test(line);
+        const isWarn = /\[WARN\]/i.test(line);
+        const isTokenDie =
+          !isRateLimit &&
+          /HTTP 401|MÃ ĐÓNG NGUY HIỂM 4004|TOKEN_DIE|PREFLIGHT BLOCKED|INVALID TOKEN|CODE=40002/i.test(line);
+        return {
+          vps_tag: vpsTag,
+          line,
+          isError: !isWarn && !isRateLimit && /\[ERR\b|ERROR:|CRASH|FATAL/i.test(line),
+          isTokenDie,
+        };
+      });
       state.logLinesByVps.set(vpsTag, list);
       renderLogTerminal();
       if (data.offline) {
@@ -551,6 +563,8 @@
     $('panel-banner-url').value = cfg.banner_url || '';
     $('panel-thumb-url').value = cfg.thumbnail_url || '';
 
+    $('btn-weblogin-label').value = cfg.btn_weblogin_label || 'Đăng Nhập Web';
+    $('btn-weblogin-emoji').value = cfg.btn_weblogin_emoji || '🌐';
     $('btn-token-label').value = cfg.btn_token_label || 'Thay Token';
     $('btn-token-emoji').value = cfg.btn_token_emoji || '🔑';
     $('btn-renew-label').value = cfg.btn_renew_label || 'Xem Hạn VPS';
@@ -612,6 +626,7 @@
       $('pv-thumb-img').classList.add('hidden');
     }
 
+    $('pv-btn-weblogin').innerHTML = `${renderPreviewEmoji($('btn-weblogin-emoji').value)} <span>${escapeHtml($('btn-weblogin-label').value || 'Đăng Nhập Web')}</span>`;
     $('pv-btn-token').innerHTML = `${renderPreviewEmoji($('btn-token-emoji').value)} <span>${escapeHtml($('btn-token-label').value || 'Thay Token')}</span>`;
     $('pv-btn-renew').innerHTML = `${renderPreviewEmoji($('btn-renew-emoji').value)} <span>${escapeHtml($('btn-renew-label').value || 'Xem Hạn VPS')}</span>`;
     $('pv-btn-restart').innerHTML = `${renderPreviewEmoji($('btn-restart-emoji').value)} <span>${escapeHtml($('btn-restart-label').value || 'Restart')}</span>`;
@@ -680,6 +695,69 @@
 
   function closeAllModals() {
     document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
+    const sshPwd = $('ssh-password');
+    if (sshPwd) sshPwd.value = '';
+    const adminEmailPwd = $('admin-email-password');
+    if (adminEmailPwd) adminEmailPwd.value = '';
+    const adminMfa = $('admin-mfa-code');
+    if (adminMfa) adminMfa.value = '';
+  }
+
+  let currentPortalTag = '';
+  let adminMfaSessionId = '';
+
+  function switchAdminAuthTab(tabName) {
+    document.querySelectorAll('[data-auth-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.authTab === tabName);
+    });
+    $('admin-auth-pane-email').classList.toggle('active', tabName === 'email');
+    $('admin-auth-pane-token').classList.toggle('active', tabName === 'token');
+  }
+
+  function showAdminEmailAlert(msg) {
+    const el = $('admin-email-alert');
+    if (!msg) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
+  function openTokenOrEmailModal(tag) {
+    adminMfaSessionId = '';
+    $('token-modal-tag').textContent = tag;
+    $('token-vps-tag').value = tag;
+    $('admin-main-token').value = '';
+    $('admin-alt-token').value = '';
+    $('admin-email-input').value = '';
+    $('admin-email-password').value = '';
+    $('admin-mfa-code').value = '';
+    $('admin-mfa-form').classList.add('hidden');
+    $('admin-email-form').classList.remove('hidden');
+    showAdminEmailAlert('');
+    switchAdminAuthTab('email');
+    openModal('modal-token');
+  }
+
+  async function generatePortalLink(tag) {
+    currentPortalTag = tag;
+    $('portal-link-modal-tag').textContent = tag;
+    $('portal-link-url-box').textContent = 'Đang tạo link...';
+    $('portal-link-local-warn').classList.add('hidden');
+    openModal('modal-portal-link');
+    try {
+      const res = await api(`/api/vps/${encodeURIComponent(tag)}/portal-link`, {
+        method: 'POST',
+        body: JSON.stringify({ ttlMinutes: 30 }),
+      });
+      $('portal-link-url-box').textContent = res.portalUrl;
+      $('portal-link-local-warn').classList.toggle('hidden', !res.isLocalHub);
+    } catch (err) {
+      $('portal-link-url-box').textContent = `Lỗi: ${err.message}`;
+      toast(err.message, 'error');
+    }
   }
 
   let currentSetupTag = '';
@@ -703,8 +781,9 @@
     box.classList.remove('hidden');
     const div = document.createElement('div');
     const isErr = /\[LOI|ERR|FAIL/i.test(line);
+    const isWarn = /\[SSH WARN|WARN|CANH BAO/i.test(line);
     const isOk = /\[OK|HOAN TAT/i.test(line);
-    div.className = `log-line ${isErr ? 'is-error' : isOk ? 'is-ok' : ''}`.trim();
+    div.className = `log-line ${isErr ? 'is-error' : isWarn ? 'is-warn' : isOk ? 'is-ok' : ''}`.trim();
     div.textContent = line;
     box.appendChild(div);
     box.scrollTop = box.scrollHeight;
@@ -948,17 +1027,17 @@
       openModal('modal-renew');
       return;
     }
+    if (act === 'portal' && node) {
+      await generatePortalLink(tag);
+      return;
+    }
     if (act === 'logs') {
       switchTab('logs');
       await selectLogVpsAndFetch(tag);
       return;
     }
     if (act === 'token') {
-      $('token-modal-tag').textContent = tag;
-      $('token-vps-tag').value = tag;
-      $('admin-main-token').value = '';
-      $('admin-alt-token').value = '';
-      openModal('modal-token');
+      openTokenOrEmailModal(tag);
       return;
     }
     if (act === 'restart') {
@@ -1133,6 +1212,131 @@
     }
   });
 
+  // Admin Email/Pass + 2FA + Portal Link controls
+  document.querySelectorAll('[data-auth-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchAdminAuthTab(btn.dataset.authTab));
+  });
+
+  $('btn-admin-mfa-cancel').addEventListener('click', () => {
+    adminMfaSessionId = '';
+    $('admin-mfa-form').classList.add('hidden');
+    $('admin-email-form').classList.remove('hidden');
+    showAdminEmailAlert('');
+  });
+
+  $('admin-email-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const tag = $('token-vps-tag').value;
+    const btn = $('btn-admin-email-submit');
+    const login = $('admin-email-input').value.trim();
+    const password = $('admin-email-password').value;
+    const accountRole = $('admin-email-role').value || 'MAIN';
+    showAdminEmailAlert('');
+    btn.disabled = true;
+    btn.textContent = 'Đang đăng nhập qua IP VPS...';
+    try {
+      const res = await fetch(`/api/vps/${encodeURIComponent(tag)}/email-login`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login, password, accountRole }),
+      });
+      const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      $('admin-email-password').value = '';
+
+      if (data.ok) {
+        closeAllModals();
+        toast(`[${tag}] ${data.message || 'Đăng nhập thành công!'}`);
+        return;
+      }
+      if (data.state === 'MFA_REQUIRED' && data.mfaSessionId) {
+        adminMfaSessionId = data.mfaSessionId;
+        $('admin-email-form').classList.add('hidden');
+        $('admin-mfa-form').classList.remove('hidden');
+        $('admin-mfa-code').value = '';
+        showAdminEmailAlert(data.message || 'Cần nhập mã 2FA.');
+        return;
+      }
+      showAdminEmailAlert(data.error || 'Đăng nhập thất bại.');
+    } catch {
+      $('admin-email-password').value = '';
+      showAdminEmailAlert('Lỗi kết nối tới Central Host.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Đăng Nhập Qua IP VPS';
+    }
+  });
+
+  $('admin-mfa-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!adminMfaSessionId) return;
+    const tag = $('token-vps-tag').value;
+    const btn = $('btn-admin-mfa-submit');
+    btn.disabled = true;
+    try {
+      const res = await fetch(`/api/vps/${encodeURIComponent(tag)}/email-login-mfa`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mfaSessionId: adminMfaSessionId,
+          method: $('admin-mfa-method').value,
+          code: $('admin-mfa-code').value.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      if (data.ok) {
+        adminMfaSessionId = '';
+        closeAllModals();
+        toast(`[${tag}] ${data.message || 'Xác minh 2FA thành công!'}`);
+        return;
+      }
+      if (data.state === 'MFA_EXPIRED' || data.state === 'MFA_LOCKED') {
+        adminMfaSessionId = '';
+        $('admin-mfa-form').classList.add('hidden');
+        $('admin-email-form').classList.remove('hidden');
+      }
+      showAdminEmailAlert(data.error || 'Mã 2FA không hợp lệ.');
+    } catch {
+      showAdminEmailAlert('Lỗi kết nối khi xác minh 2FA.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btn-copy-portal-link').addEventListener('click', async () => {
+    const url = $('portal-link-url-box').textContent;
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('Đã copy link đăng nhập web cho khách!');
+    } catch {
+      toast('Hãy bôi đen link và nhấn Ctrl+C.', 'warn');
+    }
+  });
+
+  $('btn-regen-portal-link').addEventListener('click', () => {
+    if (currentPortalTag) void generatePortalLink(currentPortalTag);
+  });
+
+  $('btn-dm-portal-link').addEventListener('click', async () => {
+    if (!currentPortalTag) return;
+    const btn = $('btn-dm-portal-link');
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/vps/${encodeURIComponent(currentPortalTag)}/send-portal-dm`, {
+        method: 'POST',
+        body: JSON.stringify({ ttlMinutes: 30 }),
+      });
+      if (res.portalUrl) $('portal-link-url-box').textContent = res.portalUrl;
+      toast(res.message || 'Đã gửi DM link đăng nhập web cho khách!');
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // Admin Token Swap submit
   $('admin-token-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1212,7 +1416,10 @@
       $('ssh-password').value = '';
       toast(res.message || `Đã cài tự động ${currentSetupTag} qua SSH thành công!`);
     } catch (err) {
-      $('ssh-password').value = '';
+      // Chỉ xóa mật khẩu ngay khi sai mật khẩu; giữ nguyên nếu lỗi mạng/NAT tạm thời để bấm thử lại nhanh (vẫn tự xóa khi đóng modal)
+      if (/Sai mật khẩu|Đăng nhập SSH thất bại|Authentication/i.test(err.message || '')) {
+        $('ssh-password').value = '';
+      }
       appendSshLogLine(`[LOI] ${err.message}`);
       toast(err.message, 'error');
     } finally {
@@ -1350,11 +1557,7 @@
 
   $('btn-log-swap-token').addEventListener('click', () => {
     if (!state.selectedLogVps) return;
-    $('token-modal-tag').textContent = state.selectedLogVps;
-    $('token-vps-tag').value = state.selectedLogVps;
-    $('admin-main-token').value = '';
-    $('admin-alt-token').value = '';
-    openModal('modal-token');
+    openTokenOrEmailModal(state.selectedLogVps);
   });
 
   $('btn-refresh-incidents').addEventListener('click', async () => {
@@ -1375,6 +1578,8 @@
     'panel-accent-color',
     'panel-banner-url',
     'panel-thumb-url',
+    'btn-weblogin-label',
+    'btn-weblogin-emoji',
     'btn-token-label',
     'btn-token-emoji',
     'btn-renew-label',
@@ -1438,6 +1643,8 @@
       accent_color: $('panel-accent-color').value.trim(),
       banner_url: $('panel-banner-url').value.trim(),
       thumbnail_url: $('panel-thumb-url').value.trim(),
+      btn_weblogin_label: $('btn-weblogin-label').value.trim(),
+      btn_weblogin_emoji: $('btn-weblogin-emoji').value.trim(),
       btn_token_label: $('btn-token-label').value.trim(),
       btn_token_emoji: $('btn-token-emoji').value.trim(),
       btn_renew_label: $('btn-renew-label').value.trim(),

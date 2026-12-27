@@ -11,6 +11,7 @@ const {
   buildVpsLinkCardPayload,
   buildVpsExpiryCardPayload,
   buildRenewLinkCardPayload,
+  buildPortalLoginCardPayload,
 } = require('./panelV2');
 
 const {
@@ -169,9 +170,10 @@ class InteractionHandler {
   async _handleButton(interaction) {
     const id = interaction.customId;
 
-    // 1. Nút bấm trực tiếp từ Panel chính (3 nút gọn: Thay Token | Xem Hạn VPS | Restart)
+    // 1. Nút bấm trực tiếp từ Panel chính (4 nút gọn: Đăng Nhập Web | Thay Token | Xem Hạn VPS | Restart)
     if (
       [
+        'sf_btn_weblogin',
         'sf_btn_token',
         'sf_btn_expiry',
         'sf_btn_restart',
@@ -196,7 +198,19 @@ class InteractionHandler {
       return;
     }
 
-    // 2. Nút "Thay Token Ngay" trong DM báo Token Die hoặc thẻ Xem Log
+    // 2. Nút "Đăng Nhập Web (Mail/Pass)" trong DM báo Token Die
+    if (id.startsWith('sf_dm_weblogin:')) {
+      const vpsTag = id.slice('sf_dm_weblogin:'.length);
+      const owned = this.db.getCustomerOwnedVps(vpsTag, interaction.user.id);
+      if (!owned) {
+        await interaction.reply(this._buildAccessDeniedPayload());
+        return;
+      }
+      await this._executeSendPortalLink(interaction, owned);
+      return;
+    }
+
+    // 2b. Nút "Thay Token Ngay" trong DM báo Token Die hoặc thẻ Xem Log
     if (id.startsWith('sf_dm_token:')) {
       const vpsTag = id.slice('sf_dm_token:'.length);
       const owned = this.db.getCustomerOwnedVps(vpsTag, interaction.user.id);
@@ -300,6 +314,11 @@ class InteractionHandler {
   }
 
   async _dispatchCustomerAction(interaction, action, node) {
+    if (action === 'weblogin') {
+      await this._executeSendPortalLink(interaction, node);
+      return;
+    }
+
     if (action === 'token') {
       await interaction.showModal(buildTokenSwapModal(node.vps_tag));
       return;
@@ -328,6 +347,29 @@ class InteractionHandler {
     if (action === 'restart') {
       await this._executeRestart(interaction, node);
     }
+  }
+
+  async _executeSendPortalLink(interaction, node) {
+    const ttlMinutes = 30;
+    const session = this.db.createPortalSession({
+      vpsTag: node.vps_tag,
+      customerDiscordId: node.customer_discord_id,
+      ttlMinutes,
+      createdBy: `customer:${node.customer_discord_id}`,
+    });
+    const base = String(this.config.publicHubUrl || '').trim().replace(/\/+$/, '');
+    const portalUrl = `${base}/portal?t=${encodeURIComponent(session.token)}`;
+    const isLocalHub = /localhost|127\.0\.0\.1/i.test(base);
+
+    await interaction.reply(
+      buildPortalLoginCardPayload({
+        node,
+        portalUrl,
+        ttlMinutes,
+        isLocalHub,
+        ephemeral: true,
+      })
+    );
   }
 
   async _executeViewLogs(interaction, node, useUpdate = false) {

@@ -217,10 +217,55 @@ async function applyStreamConfigUpdate(config, payload = {}) {
       if (payload.gameName !== undefined) {
         const cleanGame = String(payload.gameName || '').trim().slice(0, 80);
         if (!cfgObj.gameFarmer || typeof cfgObj.gameFarmer !== 'object') cfgObj.gameFarmer = {};
+        if (!cfgObj.rpc || typeof cfgObj.rpc !== 'object') cfgObj.rpc = {};
         if (cleanGame) {
           cfgObj.gameFarmer.fixedGameName = cleanGame;
           cfgObj.gameFarmer.fixedGameId = '';
-          summaryParts.push(`Game=${cleanGame}`);
+          // Đồng bộ sang chế độ Game Thật (Playing 🎮 + Huy hiệu Game Time Cây Kiếm ⚔️), xóa text mẫu Listening [?]
+          cfgObj.rpc.enabled = true;
+          cfgObj.rpc.mode = 'real_game';
+          cfgObj.rpc.activityType = 0;
+          cfgObj.rpc.gameName = cleanGame;
+          cfgObj.rpc.gameId = '';
+          cfgObj.rpc.text1 = '';
+          cfgObj.rpc.text2 = '';
+          cfgObj.rpc.text3 = '';
+          cfgObj.rpc.text4 = '';
+          cfgObj.rpc.valorantGametimeEnabled = true;
+          summaryParts.push(`Game=${cleanGame} (Game Thật ⚔️)`);
+
+          // Cập nhật luôn data/rpc_state.json để ghi đè hoàn toàn trạng thái "Cùng lắng nghe [?]" cũ nếu còn lưu trên đĩa
+          const rpcStatePath = path.join(toolDir, 'data', 'rpc_state.json');
+          try {
+            const stateDir = path.dirname(rpcStatePath);
+            if (!fs.existsSync(stateDir)) fs.mkdirSync(stateDir, { recursive: true });
+            let prevState = {};
+            if (fs.existsSync(rpcStatePath)) {
+              try {
+                prevState = JSON.parse(fs.readFileSync(rpcStatePath, 'utf8')) || {};
+              } catch {
+                prevState = {};
+              }
+            }
+            const nextState = {
+              ...prevState,
+              mode: 'real_game',
+              status: prevState.status || 'online',
+              activityType: 0,
+              gameName: cleanGame,
+              gameId: '',
+              text1: '',
+              text2: '',
+              text3: '',
+              text4: '',
+              valorantGametimeEnabled: true,
+            };
+            const tmpState = `${rpcStatePath}.tmp.${process.pid}`;
+            fs.writeFileSync(tmpState, `${JSON.stringify(nextState, null, 2)}\n`, 'utf8');
+            fs.renameSync(tmpState, rpcStatePath);
+          } catch {
+            // ignore state sync error
+          }
         }
       }
 

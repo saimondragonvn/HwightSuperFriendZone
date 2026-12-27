@@ -149,8 +149,14 @@ function buildMainPanelPayload(panelConfig) {
     new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
   );
 
-  // Full trong suốt tối giản: chỉ 3 nút gọn đẹp trên 1 hàng (Thay Token | Xem Hạn VPS | Restart)
+  // Full trong suốt tối giản: 4 nút gọn đẹp trên 1 hàng (Đăng Nhập Web | Thay Token | Xem Hạn VPS | Restart)
   const row = new ActionRowBuilder().addComponents(
+    makeButton({
+      customId: 'sf_btn_weblogin',
+      label: panelConfig.btn_weblogin_label || 'Đăng Nhập Web',
+      emoji: panelConfig.btn_weblogin_emoji || '🌐',
+      style: ButtonStyle.Secondary,
+    }),
     makeButton({
       customId: 'sf_btn_token',
       label: panelConfig.btn_token_label || 'Thay Token',
@@ -248,6 +254,12 @@ function buildTokenDieDmPayload({ vpsTag, detectedAt = new Date(), reason = '' }
   container.addActionRowComponents(
     new ActionRowBuilder().addComponents(
       makeButton({
+        customId: `sf_dm_weblogin:${vpsTag}`,
+        label: 'Đăng Nhập Web (Mail/Pass)',
+        emoji: '🌐',
+        style: ButtonStyle.Secondary,
+      }),
+      makeButton({
         customId: `sf_dm_token:${vpsTag}`,
         label: 'Thay Token Ngay',
         emoji: '🔑',
@@ -276,6 +288,7 @@ function buildTokenDieDmPayload({ vpsTag, detectedAt = new Date(), reason = '' }
 
 function buildVpsSelectorPayload({ action, nodes }) {
   const actionTitles = {
+    weblogin: '🌐 Chọn VPS Cần Đăng Nhập Web',
     token: '🔑 Chọn VPS Cần Thay Token',
     expiry: '⏳ Chọn VPS Cần Xem Hạn',
     restart: '🔄 Chọn VPS Cần Khởi Động Lại',
@@ -648,6 +661,47 @@ function buildOwnerBootDmPayload({ hubUrl, dashboardPath = '', adminKey, generat
   };
 }
 
+function buildPortalLoginCardPayload({ node, portalUrl, ttlMinutes = 30, isLocalHub = false, ephemeral = true }) {
+  const linkCheck = validateHttpUrl(portalUrl, false);
+  const buttons = [];
+  if (linkCheck.ok) {
+    buttons.push(
+      makeButton({
+        label: 'Mở Trang Đăng Nhập Mail/Pass',
+        emoji: '🌐',
+        style: ButtonStyle.Link,
+        url: linkCheck.value,
+      })
+    );
+  }
+  buttons.push(
+    makeButton({
+      customId: `sf_dm_token:${node.vps_tag}`,
+      label: 'Dán Token Thủ Công',
+      emoji: '🔑',
+      style: ButtonStyle.Secondary,
+    })
+  );
+
+  const lines = [
+    `Bấm nút bên dưới để mở **cổng đăng nhập riêng** cho VPS **\`${node.vps_tag}\`** (hạn **${ttlMinutes} phút**):`,
+    '- Đăng nhập trực tiếp bằng **Email / SĐT + Mật khẩu Discord** (hỗ trợ **2FA / Backup Code / SMS**).',
+    '- Yêu cầu chạy **thẳng từ IP VPS của bạn** để đồng bộ thiết bị, đỡ bị Token Die hơn copy Token từ máy khác.',
+    '- **Không lưu Email, Mật khẩu hay mã 2FA** ở DB/log.',
+    isLocalHub
+      ? '\n> ⚠️ **Lưu ý Admin:** `PUBLIC_HUB_URL` đang là `localhost/127.0.0.1` nên khách ngoài Internet chưa mở được link này — hãy cấu hình domain/tunnel công khai.'
+      : null,
+  ].filter(Boolean);
+
+  return buildEphemeralNoticeV2({
+    title: `🌐 Đăng Nhập Web Riêng — ${node.vps_tag}`,
+    body: lines.join('\n'),
+    footer: 'Tuyệt đối không gửi link tạm này cho người khác. Quá 30 phút link tự vô hiệu.',
+    actionRows: [new ActionRowBuilder().addComponents(...buttons)],
+    ephemeral,
+  });
+}
+
 module.exports = {
   getStatusMeta,
   parseButtonEmoji,
@@ -663,5 +717,6 @@ module.exports = {
   buildVpsExpiryCardPayload,
   buildRenewLinkCardPayload,
   buildRenewLinkDmPayload,
+  buildPortalLoginCardPayload,
   buildOwnerBootDmPayload,
 };

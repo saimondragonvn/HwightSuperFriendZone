@@ -18,6 +18,21 @@ const DEFAULT_TOKEN_DIE_KEYWORDS = [
   'verify your account',
 ];
 
+// Các từ khóa chắc chắn là lỗi xác thực Token (kể cả khi xuất hiện chung dòng với cụm khác)
+const STRICT_AUTH_DIE_KEYWORDS = [
+  'http 401',
+  'status 401',
+  '401: unauthorized',
+  'invalid token',
+  'token_invalid',
+  'improper token has been passed',
+  'token không hợp lệ',
+  'authentication failed',
+  'mã đóng nguy hiểm 4004',
+  'code=40002',
+  'verify your account',
+];
+
 const DEFAULT_RECOVERY_KEYWORDS = [
   'Đăng nhập thành công:',
   'Preflight OK!',
@@ -38,6 +53,7 @@ const DEFAULT_IP_BLOCK_KEYWORDS = [
   'HTTP 429',
   'Rate Limit',
   '[RATE-GUARD]',
+  '[PREFLIGHT RATE-LIMIT]',
   'Cloudflare',
   'error code: 1015',
   'Discord trả về Captcha',
@@ -76,6 +92,15 @@ class TokenDetector {
     const text = String(cleanLine || '');
     const lower = text.toLowerCase();
 
+    // Kiểm tra IP Block / Rate Limit (HTTP 429 / Cloudflare 1015) TRƯỚC để tránh đánh dấu nhầm thành TOKEN_DIE
+    let isIpBlock = false;
+    for (const kw of this.ipBlockKeywords) {
+      if (kw && lower.includes(kw)) {
+        isIpBlock = true;
+        break;
+      }
+    }
+
     let isTokenDie = false;
     let matchedKeyword = '';
     for (const kw of this.dieKeywords) {
@@ -86,8 +111,18 @@ class TokenDetector {
       }
     }
 
+    // Nếu dòng log là HTTP 429 / Rate Limit / Cloudflare (VD: "[PREFLIGHT BLOCKED] HTTP 429 Rate Limit...")
+    // và KHÔNG chứa từ khóa xác thực 401/4004/40002 -> KHÔNG được báo nhầm là TOKEN_DIE!
+    if (isTokenDie && isIpBlock) {
+      const hasStrictAuthDie = STRICT_AUTH_DIE_KEYWORDS.some((kw) => lower.includes(kw));
+      if (!hasStrictAuthDie) {
+        isTokenDie = false;
+        matchedKeyword = '';
+      }
+    }
+
     let isRecovery = false;
-    if (!isTokenDie) {
+    if (!isTokenDie && !isIpBlock) {
       for (const kw of this.recoveryKeywords) {
         if (kw && lower.includes(kw)) {
           isRecovery = true;
@@ -97,20 +132,12 @@ class TokenDetector {
     }
 
     let isError = isTokenDie;
-    if (!isError) {
+    if (!isError && !lower.includes('[warn]')) {
       for (const kw of this.errorKeywords) {
         if (kw && lower.includes(kw)) {
           isError = true;
           break;
         }
-      }
-    }
-
-    let isIpBlock = false;
-    for (const kw of this.ipBlockKeywords) {
-      if (kw && lower.includes(kw)) {
-        isIpBlock = true;
-        break;
       }
     }
 
@@ -129,7 +156,7 @@ class TokenDetector {
       ? 'CRITICAL'
       : isError
       ? 'ERROR'
-      : lower.includes('[warn]')
+      : lower.includes('[warn]') || isIpBlock
       ? 'WARN'
       : 'INFO';
 

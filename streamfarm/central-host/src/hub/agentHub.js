@@ -36,6 +36,8 @@ class AgentHub {
 
     // Map<vpsTag, Socket> — mỗi VPS chỉ giữ đúng 1 kết nối active cô lập
     this.agentSockets = new Map();
+    // Map<vpsTag, number> — mốc thời gian (ms) VPS Agent kết nối online gần nhất
+    this.agentConnectedAt = new Map();
     // Map<vpsTag, Array<{ ts, level, line, isError, isTokenDie }>>
     this.logBuffers = new Map();
     this.onTokenDieHandler = null;
@@ -60,6 +62,12 @@ class AgentHub {
     const tag = String(vpsTag || '').trim().toUpperCase();
     const sock = this.agentSockets.get(tag);
     return Boolean(sock && sock.connected);
+  }
+
+  getAgentConnectedAt(vpsTag) {
+    const tag = String(vpsTag || '').trim().toUpperCase();
+    if (!this.isAgentOnline(tag)) return 0;
+    return this.agentConnectedAt.get(tag) || 0;
   }
 
   getOnlineTags() {
@@ -168,6 +176,7 @@ class AgentHub {
         // ignore
       }
       this.agentSockets.delete(tag);
+      this.agentConnectedAt.delete(tag);
     }
   }
 
@@ -206,6 +215,7 @@ class AgentHub {
       }
 
       this.agentSockets.set(vpsTag, socket);
+      this.agentConnectedAt.set(vpsTag, Date.now());
       const node = this.db.getVpsByTag(vpsTag);
       console.log(`[AgentHub] VPS Agent kết nối: ${vpsTag} (socket=${socket.id})`);
 
@@ -327,6 +337,7 @@ class AgentHub {
       socket.on('disconnect', (reason) => {
         if (this.agentSockets.get(vpsTag) === socket) {
           this.agentSockets.delete(vpsTag);
+          this.agentConnectedAt.delete(vpsTag);
           const currentNode = this.db.getVpsByTag(vpsTag);
           if (currentNode) {
             this.db.setVpsStatus(
@@ -434,6 +445,141 @@ class AgentHub {
         resolve(response);
       });
     });
+  }
+
+  async loginWithEmailOnVps(vpsTag, { login, password, accountRole = 'MAIN', actor = 'customer:portal' }) {
+    const tag = String(vpsTag || '').trim().toUpperCase();
+    const node = this.db.getVpsByTag(tag);
+    if (!node) {
+      return { ok: false, state: 'NOT_FOUND', error: `Không tìm thấy cấu hình VPS [${tag}].` };
+    }
+
+    const role = String(accountRole || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+    // TUYỆT ĐỐI không ghi log email/mật khẩu hoặc token trả về ở bất kỳ nơi nào
+    const res = await this.sendRpc(
+      tag,
+      'cmd:email_login',
+      {
+        login,
+        password,
+        accountRole: role,
+      },
+      Math.max(this.config.agentRpcTimeoutMs, 25000)
+    );
+
+    if (res.ok) {
+      this.db.resetTokenDieNotified(tag);
+      this.db.updateAgentTelemetry(tag, {
+        status: res.status || 'RUNNING',
+        lastError: '',
+        accountTag: role === 'MAIN' ? res.accountTag || node.account_tag : node.account_tag,
+      });
+
+      const inc = this.db.addIncident({
+        vps_tag: tag,
+        customer_discord_id: node.customer_discord_id,
+        level: 'INFO',
+        category: 'EMAIL_LOGIN_OK',
+        message: `Đã đăng nhập ${role} trực tiếp qua Web Mail/Pass trên ${tag} (bởi ${actor}, không lưu mật khẩu).`,
+      });
+      this.broadcastIncident(inc);
+      this.broadcastNodeUpdate(tag);
+      return {
+        ok: true,
+        state: 'OK',
+        status: res.status || 'RUNNING',
+        accountRole: role,
+        accountTag: res.accountTag || '',
+        message: redactSecrets(
+          res.message || `Đã đăng nhập ${role} qua IP VPS và khởi động lại StreamFarming.`
+        ),
+      };
+    }
+
+    const safeErr = redactSecrets(res.error || 'Đăng nhập bằng Email/Mật khẩu thất bại.');
+    const state = String(res.state || (res.offline ? 'OFFLINE' : 'AUTH_FAILED'));
+
+    if (state !== 'MFA_REQUIRED') {
+      const inc = this.db.addIncident({
+        vps_tag: tag,
+        customer_discord_id: node.customer_discord_id,
+        level: state === 'RATE_LIMITED' || state === 'CAPTCHA_REQUIRED' || state === 'EMAIL_VERIFY_REQUIRED' ? 'WARN' : 'ERROR',
+        category: state === 'CAPTCHA_REQUIRED' ? 'AUTH_CAPTCHA' : 'EMAIL_LOGIN_FAILED',
+        message: `Đăng nhập Web Mail/Pass (${role}) trên ${tag} chưa hoàn tất (${state}): ${safeErr}`,
+      });
+      this.broadcastIncident(inc);
+    }
+
+    return {
+      ok: false,
+      offline: Boolean(res.offline),
+      state,
+      mfaSessionId: state === 'MFA_REQUIRED' ? res.mfaSessionId : undefined,
+      accountRole: role,
+      methods: state === 'MFA_REQUIRED' ? res.methods : undefined,
+      expiresInSec: state === 'MFA_REQUIRED' ? res.expiresInSec : undefined,
+      retryAfterSec: res.retryAfterSec,
+      message: res.message ? redactSecrets(res.message) : undefined,
+      error: res.error ? safeErr : undefined,
+    };
+  }
+
+  async submitMfaOnVps(vpsTag, { mfaSessionId, method = 'totp', code = '', actor = 'customer:portal' }) {
+    const tag = String(vpsTag || '').trim().toUpperCase();
+    const node = this.db.getVpsByTag(tag);
+    if (!node) {
+      return { ok: false, state: 'NOT_FOUND', error: `Không tìm thấy cấu hình VPS [${tag}].` };
+    }
+
+    const res = await this.sendRpc(
+      tag,
+      'cmd:email_login_mfa',
+      {
+        mfaSessionId,
+        method,
+        code,
+      },
+      Math.max(this.config.agentRpcTimeoutMs, 25000)
+    );
+
+    if (res.ok) {
+      const role = String(res.accountRole || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+      this.db.resetTokenDieNotified(tag);
+      this.db.updateAgentTelemetry(tag, {
+        status: res.status || 'RUNNING',
+        lastError: '',
+        accountTag: role === 'MAIN' ? res.accountTag || node.account_tag : node.account_tag,
+      });
+
+      const inc = this.db.addIncident({
+        vps_tag: tag,
+        customer_discord_id: node.customer_discord_id,
+        level: 'INFO',
+        category: 'EMAIL_LOGIN_OK',
+        message: `Đã hoàn tất 2FA và đăng nhập ${role} trực tiếp trên ${tag} (bởi ${actor}, không lưu mật khẩu).`,
+      });
+      this.broadcastIncident(inc);
+      this.broadcastNodeUpdate(tag);
+      return {
+        ok: true,
+        state: 'OK',
+        status: res.status || 'RUNNING',
+        accountRole: role,
+        accountTag: res.accountTag || '',
+        message: redactSecrets(res.message || 'Xác minh 2FA thành công và đã khởi động lại tool!'),
+      };
+    }
+
+    return {
+      ok: false,
+      offline: Boolean(res.offline),
+      state: String(res.state || (res.offline ? 'OFFLINE' : 'MFA_FAILED')),
+      mfaSessionId: res.mfaSessionId,
+      remainingAttempts: res.remainingAttempts,
+      retryAfterSec: res.retryAfterSec,
+      message: res.message ? redactSecrets(res.message) : undefined,
+      error: res.error ? redactSecrets(res.error) : undefined,
+    };
   }
 
   async updateTokenOnVps(vpsTag, { mainToken, altToken = '', actor = 'customer' }) {
@@ -661,7 +807,7 @@ class AgentHub {
       tag,
       'cmd:rotate_ip',
       { ispChoice, customCommand, dryRun },
-      35000
+      90000
     );
 
     if (res.ok && !dryRun) {

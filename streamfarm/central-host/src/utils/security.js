@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const DISCORD_TOKEN_REGEX = /[MN][A-Za-z\d_-]{20,30}\.[A-Za-z\d_-]{4,10}\.[A-Za-z\d_-]{24,60}/g;
 const DISCORD_MFA_REGEX = /mfa\.[A-Za-z0-9_-]{40,}/g;
 const ENV_SECRET_REGEX =
-  /\b(MAIN_TOKEN|ALT_TOKEN|DISCORD_BOT_TOKEN|DISCORD_TOKEN|AGENT_SECRET|ADMIN_KEY|WEB_ACCESS_KEY|TOKEN)\s*([:=])\s*(['"]?)([^\s'"`]{6,})\3/gi;
+  /\b(MAIN_TOKEN|ALT_TOKEN|DISCORD_BOT_TOKEN|DISCORD_TOKEN|AGENT_SECRET|ADMIN_KEY|WEB_ACCESS_KEY|PASSWORD|PASSWD|EMAIL_PASS|TOKEN)\s*([:=])\s*(['"]?)([^\s'"`]{4,})\3/gi;
 const AUTH_HEADER_REGEX =
   /(Authorization["']?\s*[:=]\s*["']?(?:Bot\s+|Bearer\s+)?)([A-Za-z0-9._-]{16,})(["']?)/gi;
 
@@ -36,6 +36,10 @@ function timingSafeEqualStr(a, b) {
 
 function generateSecret(byteLength = 32) {
   return crypto.randomBytes(byteLength).toString('hex');
+}
+
+function hashOpaqueToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken || ''), 'utf8').digest('hex');
 }
 
 function computeAdminSessionToken(adminKey) {
@@ -211,6 +215,7 @@ module.exports = {
   redactSecrets,
   timingSafeEqualStr,
   generateSecret,
+  hashOpaqueToken,
   computeAdminSessionToken,
   validateVpsTag,
   validateDiscordId,

@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đăng Nhập VPS StreamFarming — Cổng Khách Hàng</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    .portal-shell {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px 16px;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(88, 101, 242, 0.12), transparent 52%),
+        var(--bg);
+    }
+    .portal-card {
+      width: 100%;
+      max-width: 500px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 26px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
+    }
+    .portal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .portal-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .portal-meta-box {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+    }
+    .portal-meta-label {
+      display: block;
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-bottom: 2px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .portal-meta-val {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--text);
+      word-break: break-all;
+    }
+    .portal-security-note {
+      font-size: 12px;
+      color: #a5b4fc;
+      background: rgba(88, 101, 242, 0.09);
+      border: 1px solid rgba(88, 101, 242, 0.28);
+      border-radius: 9px;
+      padding: 10px 12px;
+      margin-bottom: 16px;
+      line-height: 1.5;
+    }
+    .portal-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 4px;
+      margin-bottom: 16px;
+    }
+    .portal-tab {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 8px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .portal-tab.active {
+      background: var(--surface-elevated);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+    }
+    .portal-pane { display: none; }
+    .portal-pane.active { display: block; }
+    .portal-footer-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .mfa-method-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .mfa-method-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-elevated);
+      color: var(--text-muted);
+      border-radius: 7px;
+      padding: 7px 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mfa-method-btn.active {
+      border-color: var(--accent);
+      color: #fff;
+      background: rgba(88, 101, 242, 0.18);
+    }
+    .inline-alert.ok {
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      color: #86efac;
+    }
+    .inline-alert.warn {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+    }
+    .inline-alert {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    @media (max-width: 480px) {
+      .portal-card { padding: 20px; }
+      .portal-meta-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="portal-shell">
+    <!-- EXPIRED / INVALID LINK VIEW -->
+    <section id="portal-expired-view" class="portal-card hidden">
+      <div class="brand-mark">
+        <span>STREAMFARMING CUSTOMER PORTAL</span>
+      </div>
+      <h1>Link Đã Hết Hạn</h1>
+      <p class="muted" id="portal-expired-msg">
+        Link đăng nhập web riêng này đã hết hạn (30 phút) hoặc không hợp lệ.
+        Hãy quay lại Discord và bấm nút <strong>Đăng Nhập Web</strong> trên Panel hoặc trong DM để nhận link mới.
+      </p>
+    </section>
+
+    <!-- ACTIVE PORTAL VIEW -->
+    <section id="portal-app-view" class="portal-card hidden">
+      <div class="portal-head">
+        <div>
+          <div class="brand-mark" style="margin-bottom:6px;">
+            <span>CỔNG ĐĂNG NHẬP RIÊNG • KHÔNG LƯU MẬT KHẨU</span>
+          </div>
+          <h1>VPS <span id="portal-vps-tag">--</span></h1>
+        </div>
+        <span id="portal-status-badge" class="status-badge offline">ĐANG TẢI</span>
+      </div>
+
+      <div class="portal-meta-grid">
+        <div class="portal-meta-box">
+          <span class="portal-meta-label">Tài khoản đang treo</span>
+          <span class="portal-meta-val" id="portal-account-tag">Chưa đăng nhập</span>
+        </div>
+        <div class="portal-meta-box">
+          <span class="portal-meta-label">IP xuất tuyến VPS</span>
+          <span class="portal-meta-val" id="portal-external-ip">--</span>
+        </div>
+        <div class="portal-meta-box">
+          <span class="portal-meta-label">Hạn VPS</span>
+          <span class="portal-meta-val" id="portal-expiry">--</span>
+        </div>
+        <div class="portal-meta-box">
+          <span class="portal-meta-label">Hạn link tạm này</span>
+          <span class="portal-meta-val" id="portal-link-expiry">--</span>
+        </div>
+      </div>
+
+      <div class="portal-security-note">
+        <strong>Tại sao đăng nhập Mail/Pass ở đây đỡ bị Token Die?</strong><br />
+        Yêu cầu đăng nhập chạy trực tiếp từ <strong>đúng IP VPS của bạn</strong> với dấu vân tay Windows Desktop đồng bộ — không bị lệch IP/trình duyệt như copy Token từ máy cá nhân.
+        Hệ thống <strong>tuyệt đối KHÔNG lưu Email, Mật khẩu hay mã 2FA</strong> ở bất kỳ đâu (chỉ giữ Token mới trong <code>.env</code> <code>chmod 600</code> trên VPS riêng của bạn).
+      </div>
+
+      <div id="portal-alert" class="inline-alert hidden" style="margin-bottom:14px;" role="alert"></div>
+
+      <div class="portal-tabs" role="tablist">
+        <button type="button" class="portal-tab active" data-ptab="email">1. Mail &amp; Mật Khẩu (Khuyên dùng)</button>
+        <button type="button" class="portal-tab" data-ptab="token">2. Dán Token Thủ Công</button>
+      </div>
+
+      <!-- TAB 1: EMAIL / PASSWORD + 2FA -->
+      <div id="portal-pane-email" class="portal-pane active">
+        <form id="portal-email-form" class="stack-md">
+          <div id="portal-role-wrap" class="field hidden">
+            <label for="portal-role-select">Chọn tài khoản cần đăng nhập</label>
+            <select id="portal-role-select">
+              <option value="MAIN">Tài khoản chính (MAIN_TOKEN)</option>
+              <option value="ALT">Tài khoản phụ xem Stream (ALT_TOKEN)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="portal-email-input">Email hoặc Số điện thoại Discord</label>
+            <input
+              id="portal-email-input"
+              type="text"
+              autocomplete="username"
+              placeholder="name@example.com hoặc +84..."
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="portal-password-input">Mật khẩu Discord (không lưu vào DB/log)</label>
+            <input
+              id="portal-password-input"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Nhập mật khẩu Discord..."
+              required
+            />
+          </div>
+          <button type="submit" id="portal-email-submit" class="btn btn-primary btn-full">
+            Đăng Nhập An Toàn Qua IP VPS
+          </button>
+        </form>
+
+        <!-- STEP 2: 2FA / MFA -->
+        <form id="portal-mfa-form" class="stack-md hidden">
+          <div class="field">
+            <label>Phương thức xác minh 2 bước (2FA)</label>
+            <div class="mfa-method-row">
+              <button type="button" class="mfa-method-btn active" data-mfa-method="totp">Authenticator</button>
+              <button type="button" class="mfa-method-btn" data-mfa-method="backup">Backup Code</button>
+              <button type="button" class="mfa-method-btn" data-mfa-method="sms">SMS</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="portal-mfa-code" id="portal-mfa-label">Mã 6 số từ ứng dụng Authenticator</label>
+            <input
+              id="portal-mfa-code"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              placeholder="123456"
+              maxlength="16"
+              required
+            />
+          </div>
+          <button type="button" id="portal-sms-send-btn" class="btn btn-secondary btn-full hidden">
+            Gửi Mã SMS Về Điện Thoại
+          </button>
+          <button type="submit" id="portal-mfa-submit" class="btn btn-primary btn-full">
+            Xác Minh 2FA &amp; Khởi Động Tool
+          </button>
+          <button type="button" id="portal-mfa-cancel" class="btn btn-ghost btn-full btn-sm">
+            ← Quay lại nhập Email/Mật khẩu
+          </button>
+        </form>
+      </div>
+
+      <!-- TAB 2: MANUAL TOKEN FALLBACK -->
+      <div id="portal-pane-token" class="portal-pane">
+        <form id="portal-token-form" class="stack-md">
+          <div class="field">
+            <label for="portal-main-token">MAIN_TOKEN mới *</label>
+            <input
+              id="portal-main-token"
+              type="password"
+              autocomplete="off"
+              placeholder="Dán MAIN_TOKEN mới..."
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="portal-alt-token">ALT_TOKEN mới (bỏ trống nếu không đổi)</label>
+            <input
+              id="portal-alt-token"
+              type="password"
+              autocomplete="off"
+              placeholder="Chỉ điền khi VPS bật Go Live Stream có ALT_TOKEN"
+            />
+          </div>
+          <p class="muted" style="margin:0;font-size:12px;">
+            Dùng tab này khi Discord yêu cầu CAPTCHA trên IP VPS hoặc bạn muốn cập nhật Token trực tiếp.
+          </p>
+          <button type="submit" id="portal-token-submit" class="btn btn-primary btn-full">
+            Ghi Token &amp; Khởi Động Lại VPS
+          </button>
+        </form>
+      </div>
+
+      <div class="portal-footer-actions">
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="portal-refresh-btn" class="btn btn-ghost btn-sm">Làm mới trạng thái</button>
+          <button type="button" id="portal-restart-btn" class="btn btn-secondary btn-sm">Restart Tool</button>
+        </div>
+        <button type="button" id="portal-logout-btn" class="btn btn-ghost btn-sm">Đóng phiên</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="./portal.js"></script>
+</body>
+</html>

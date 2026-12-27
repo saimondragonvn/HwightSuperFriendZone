@@ -99,6 +99,13 @@ function startVpsAgent(configOrPath) {
         emitTelemetry();
       }
     },
+    onExternalIpChange(newIp) {
+      if (newIp && newIp !== 'N/A') {
+        cachedExternalIp = newIp;
+        lastIpCheckMs = Date.now();
+        emitTelemetry();
+      }
+    },
   });
 
   // Khởi chạy StreamFarming độc lập ngay lập tức — kể cả khi Host Trung Tâm đang bảo trì
@@ -190,6 +197,36 @@ function startVpsAgent(configOrPath) {
       });
     } catch (err) {
       result = { ok: false, error: redactor.redact(err.message) };
+    }
+    emitTelemetry();
+    if (typeof cb === 'function') cb(result);
+  });
+
+  socket.on('cmd:email_login', async (payload = {}, cb) => {
+    let result;
+    try {
+      result = await pm.loginWithEmailAndRestart({
+        login: payload.login,
+        password: payload.password,
+        accountRole: payload.accountRole || 'MAIN',
+      });
+    } catch (err) {
+      result = { ok: false, state: 'AUTH_FAILED', error: redactor.redact(err.message) };
+    }
+    emitTelemetry();
+    if (typeof cb === 'function') cb(result);
+  });
+
+  socket.on('cmd:email_login_mfa', async (payload = {}, cb) => {
+    let result;
+    try {
+      result = await pm.submitMfaAndRestart({
+        mfaSessionId: payload.mfaSessionId,
+        method: payload.method || 'totp',
+        code: payload.code || '',
+      });
+    } catch (err) {
+      result = { ok: false, state: 'AUTH_FAILED', error: redactor.redact(err.message) };
     }
     emitTelemetry();
     if (typeof cb === 'function') cb(result);

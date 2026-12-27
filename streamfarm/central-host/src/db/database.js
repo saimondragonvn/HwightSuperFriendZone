@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   generateSecret,
+  hashOpaqueToken,
   redactSecrets,
   normalizeHexColor,
   computeDaysUntilExpiry,
@@ -49,6 +50,8 @@ const DEFAULT_PANEL_CONFIG = Object.freeze({
   thumbnail_url: '',
   btn_token_label: 'Thay Token',
   btn_token_emoji: '🔑',
+  btn_weblogin_label: 'Đăng Nhập Web',
+  btn_weblogin_emoji: '🌐',
   btn_logs_label: 'Xem Log',
   btn_logs_emoji: '📜',
   btn_link_label: 'Link Quản Lý VPS',
@@ -123,6 +126,8 @@ class ControlPlaneDatabase {
         thumbnail_url TEXT NOT NULL DEFAULT '',
         btn_token_label TEXT NOT NULL DEFAULT 'Thay Token',
         btn_token_emoji TEXT NOT NULL DEFAULT '🔑',
+        btn_weblogin_label TEXT NOT NULL DEFAULT 'Đăng Nhập Web',
+        btn_weblogin_emoji TEXT NOT NULL DEFAULT '🌐',
         btn_logs_label TEXT NOT NULL DEFAULT 'Xem Log',
         btn_logs_emoji TEXT NOT NULL DEFAULT '📜',
         btn_link_label TEXT NOT NULL DEFAULT 'Link Quản Lý VPS',
@@ -149,6 +154,18 @@ class ControlPlaneDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_incident_events_vps
         ON incident_events(vps_tag, id DESC);
+
+      CREATE TABLE IF NOT EXISTS portal_sessions (
+        token_hash TEXT PRIMARY KEY,
+        vps_tag TEXT NOT NULL,
+        customer_discord_id TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'customer',
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_portal_sessions_expires
+        ON portal_sessions(expires_at);
     `);
 
     this._ensureColumn('vps_nodes', 'vps_renew_link', "TEXT NOT NULL DEFAULT ''");
@@ -160,6 +177,8 @@ class ControlPlaneDatabase {
     this._ensureColumn('vps_nodes', 'stream_image_url', "TEXT NOT NULL DEFAULT ''");
     this._ensureColumn('vps_nodes', 'stream_game_name', "TEXT NOT NULL DEFAULT ''");
     this._ensureColumn('vps_nodes', 'external_ip', "TEXT NOT NULL DEFAULT ''");
+    this._ensureColumn('panel_config', 'btn_weblogin_label', "TEXT NOT NULL DEFAULT 'Đăng Nhập Web'");
+    this._ensureColumn('panel_config', 'btn_weblogin_emoji', "TEXT NOT NULL DEFAULT '🌐'");
     this._ensureColumn('panel_config', 'btn_renew_label', "TEXT NOT NULL DEFAULT 'Xem Hạn VPS'");
     this._ensureColumn('panel_config', 'btn_renew_emoji', "TEXT NOT NULL DEFAULT '⏳'");
     // Đồng bộ tên nút mặc định cũ 'Gia Hạn VPS' -> 'Xem Hạn VPS' (giữ nguyên emoji server đã chọn)
@@ -392,7 +411,11 @@ class ControlPlaneDatabase {
         existing.vps_tag
       );
 
-    return this.getVpsByTag(existing.vps_tag);
+    const updated = this.getVpsByTag(existing.vps_tag);
+    if (customerChanged) {
+      this.revokePortalSessionsForVps(existing.vps_tag);
+    }
+    return updated;
   }
 
   updateVpsStreamConfig(vpsTag, patch = {}) {
@@ -507,6 +530,7 @@ class ControlPlaneDatabase {
 
   deleteVpsNode(vpsTag) {
     const tag = String(vpsTag || '').trim().toUpperCase();
+    this.revokePortalSessionsForVps(tag);
     const res = this.db.prepare('DELETE FROM vps_nodes WHERE vps_tag = ?').run(tag);
     return Number(res.changes || 0) > 0;
   }
@@ -678,6 +702,14 @@ class ControlPlaneDatabase {
         patch.btn_token_emoji !== undefined
           ? String(patch.btn_token_emoji).trim().slice(0, 80)
           : current.btn_token_emoji,
+      btn_weblogin_label:
+        patch.btn_weblogin_label !== undefined
+          ? String(patch.btn_weblogin_label).trim().slice(0, 60) || DEFAULT_PANEL_CONFIG.btn_weblogin_label
+          : current.btn_weblogin_label,
+      btn_weblogin_emoji:
+        patch.btn_weblogin_emoji !== undefined
+          ? String(patch.btn_weblogin_emoji).trim().slice(0, 80)
+          : current.btn_weblogin_emoji,
       btn_logs_label:
         patch.btn_logs_label !== undefined
           ? String(patch.btn_logs_label).trim().slice(0, 60) || DEFAULT_PANEL_CONFIG.btn_logs_label
@@ -721,6 +753,7 @@ class ControlPlaneDatabase {
              title = ?, description = ?, footer_text = ?,
              accent_color = ?, banner_url = ?, thumbnail_url = ?,
              btn_token_label = ?, btn_token_emoji = ?,
+             btn_weblogin_label = ?, btn_weblogin_emoji = ?,
              btn_logs_label = ?, btn_logs_emoji = ?,
              btn_link_label = ?, btn_link_emoji = ?,
              btn_renew_label = ?, btn_renew_emoji = ?,
@@ -740,6 +773,8 @@ class ControlPlaneDatabase {
         next.thumbnail_url,
         next.btn_token_label,
         next.btn_token_emoji,
+        next.btn_weblogin_label,
+        next.btn_weblogin_emoji,
         next.btn_logs_label,
         next.btn_logs_emoji,
         next.btn_link_label,
@@ -804,6 +839,58 @@ class ControlPlaneDatabase {
          LIMIT ?`
       )
       .all(...params);
+  }
+
+  createPortalSession({ vpsTag, customerDiscordId, ttlMinutes = 30, createdBy = 'customer' }) {
+    const now = Date.now();
+    this.db.prepare('DELETE FROM portal_sessions WHERE expires_at <= ?').run(now);
+    const rawToken = generateSecret(24);
+    const tokenHash = hashOpaqueToken(rawToken);
+    const safeTtlMin = Math.max(5, Math.min(1440, Number(ttlMinutes) || 30));
+    const expiresAt = now + safeTtlMin * 60 * 1000;
+
+    this.db
+      .prepare(
+        `INSERT INTO portal_sessions (token_hash, vps_tag, customer_discord_id, created_by, expires_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(
+        tokenHash,
+        String(vpsTag || '').trim().toUpperCase(),
+        String(customerDiscordId || '').trim(),
+        String(createdBy || 'customer').slice(0, 64),
+        expiresAt
+      );
+
+    return {
+      token: rawToken,
+      expiresAt,
+      ttlMinutes: safeTtlMin,
+    };
+  }
+
+  resolvePortalSession(rawToken) {
+    const clean = String(rawToken || '').trim();
+    if (!clean || clean.length < 24 || clean.length > 128) return null;
+    const now = Date.now();
+    this.db.prepare('DELETE FROM portal_sessions WHERE expires_at <= ?').run(now);
+    const tokenHash = hashOpaqueToken(clean);
+    const row = this.db
+      .prepare('SELECT * FROM portal_sessions WHERE token_hash = ? AND expires_at > ?')
+      .get(tokenHash, now);
+    if (!row) return null;
+    const node = this.getCustomerOwnedVps(row.vps_tag, row.customer_discord_id);
+    if (!node) return null;
+    return {
+      session: row,
+      node,
+    };
+  }
+
+  revokePortalSessionsForVps(vpsTag) {
+    this.db
+      .prepare('DELETE FROM portal_sessions WHERE vps_tag = ?')
+      .run(String(vpsTag || '').trim().toUpperCase());
   }
 
   getSummaryStats() {

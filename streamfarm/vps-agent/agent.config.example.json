@@ -18,7 +18,8 @@
   "autoRotateIpOnBlock": true,
   "rotateIpCommand": "changeip",
   "rotateIpChoice": "1",
-  "rotateIpCooldownMinutes": 30,
+  "rotateIpMaxTries": 4,
+  "rotateIpCooldownMinutes": 15,
   "tokenDieKeywords": [
     "HTTP 401",
     "status 401",

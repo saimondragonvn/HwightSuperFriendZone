@@ -3,6 +3,7 @@
 const {
   buildTokenDieDmPayload,
   buildRenewLinkDmPayload,
+  buildPortalLoginCardPayload,
   buildEphemeralNoticeV2,
   buildOwnerBootDmPayload,
 } = require('./panelV2');
@@ -245,6 +246,45 @@ class DmNotifier {
         message: `[${node.vps_tag}] Không thể gửi DM Link Gia Hạn tới ${node.customer_discord_id}: ${failText}`,
       });
       this.hub.broadcastIncident(inc);
+      return { ok: false, dmClosed: isDmClosed, error: failText };
+    }
+  }
+
+  async sendPortalLinkDm(node, { portalUrl, ttlMinutes = 30 } = {}) {
+    if (!node || !node.vps_tag) {
+      return { ok: false, error: 'Không tìm thấy bản ghi VPS.' };
+    }
+    if (!this.client || !this.client.isReady()) {
+      return { ok: false, error: 'Discord Bot chưa online nên không thể gửi DM.' };
+    }
+    try {
+      const user = await this.client.users.fetch(node.customer_discord_id);
+      if (user && user.username) {
+        this.db.updateCustomerUsername(node.customer_discord_id, user.tag || user.username);
+      }
+      const isLocalHub = /localhost|127\.0\.0\.1/i.test(String(portalUrl || ''));
+      const payload = buildPortalLoginCardPayload({
+        node,
+        portalUrl,
+        ttlMinutes,
+        isLocalHub,
+        ephemeral: false,
+      });
+      await user.send(payload);
+      const inc = this.db.addIncident({
+        vps_tag: node.vps_tag,
+        customer_discord_id: node.customer_discord_id,
+        level: 'INFO',
+        category: 'PORTAL_LINK_SENT',
+        message: `Đã gửi DM link đăng nhập Web Mail/Pass tạm thời (${ttlMinutes}p) cho khách ${node.customer_discord_id}.`,
+      });
+      this.hub.broadcastIncident(inc);
+      return { ok: true, message: `Đã gửi DM link đăng nhập Web cho khách VPS [${node.vps_tag}]!` };
+    } catch (err) {
+      const isDmClosed = err && (err.code === 50007 || /Cannot send messages/i.test(err.message));
+      const failText = isDmClosed
+        ? 'Khách đang khóa DM (Error 50007)'
+        : `Lỗi gửi DM: ${err instanceof Error ? err.message : String(err)}`;
       return { ok: false, dmClosed: isDmClosed, error: failText };
     }
   }

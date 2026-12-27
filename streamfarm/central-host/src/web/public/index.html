@@ -318,11 +318,19 @@
               </div>
 
               <div class="divider"></div>
-              <h3 class="section-sub">3 Nút Chức Năng Gọn Đẹp &amp; Emoji Server (1 Hàng Duy Nhất)</h3>
+              <h3 class="section-sub">4 Nút Chức Năng Gọn Đẹp &amp; Emoji Server (1 Hàng Duy Nhất)</h3>
 
               <div class="btn-config-grid">
                 <div class="btn-slot">
-                  <span class="slot-tag">Nút 1 — Thay Token (Trong suốt)</span>
+                  <span class="slot-tag">Nút 1 — Đăng Nhập Web (Mail/Pass)</span>
+                  <input id="btn-weblogin-label" type="text" placeholder="Đăng Nhập Web" maxlength="60" />
+                  <div class="emoji-input-row">
+                    <input id="btn-weblogin-emoji" type="text" placeholder="🌐 hoặc <:name:id>" maxlength="80" />
+                    <button type="button" class="btn btn-ghost btn-xs pick-emoji-btn" data-target="btn-weblogin-emoji">Chọn Emoji</button>
+                  </div>
+                </div>
+                <div class="btn-slot">
+                  <span class="slot-tag">Nút 2 — Thay Token (Trong suốt)</span>
                   <input id="btn-token-label" type="text" placeholder="Thay Token" maxlength="60" />
                   <div class="emoji-input-row">
                     <input id="btn-token-emoji" type="text" placeholder="🔑 hoặc <:name:id>" maxlength="80" />
@@ -330,7 +338,7 @@
                   </div>
                 </div>
                 <div class="btn-slot">
-                  <span class="slot-tag">Nút 2 — Xem Hạn VPS (Trong suốt)</span>
+                  <span class="slot-tag">Nút 3 — Xem Hạn VPS (Trong suốt)</span>
                   <input id="btn-renew-label" type="text" placeholder="Xem Hạn VPS" maxlength="60" />
                   <div class="emoji-input-row">
                     <input id="btn-renew-emoji" type="text" placeholder="⏳ hoặc <:name:id>" maxlength="80" />
@@ -338,7 +346,7 @@
                   </div>
                 </div>
                 <div class="btn-slot">
-                  <span class="slot-tag">Nút 3 — Restart (Trong suốt)</span>
+                  <span class="slot-tag">Nút 4 — Restart (Trong suốt)</span>
                   <input id="btn-restart-label" type="text" placeholder="Restart" maxlength="60" />
                   <div class="emoji-input-row">
                     <input id="btn-restart-emoji" type="text" placeholder="🔄 hoặc <:name:id>" maxlength="80" />
@@ -385,6 +393,7 @@
                 <div class="pv-separator"></div>
 
                 <div class="pv-buttons">
+                  <span class="pv-btn glass" id="pv-btn-weblogin"></span>
                   <span class="pv-btn glass" id="pv-btn-token"></span>
                   <span class="pv-btn glass" id="pv-btn-renew"></span>
                   <span class="pv-btn glass" id="pv-btn-restart"></span>
@@ -454,7 +463,7 @@
           </div>
           <label class="toggle-inline">
             <input type="checkbox" id="ssh-keep-existing" checked />
-            <span>Giữ nguyên source &amp; file <code>.env</code> StreamFarming đang chạy trên VPS (chỉ nối Agent vào)</span>
+            <span>Giữ nguyên code StreamFarming cũ trên VPS (<strong>Bỏ tick</strong> để cập nhật code Game Thật &amp; Huy hiệu Cây Kiếm mới nhất — file <code>.env</code> &amp; Token khách <strong>LUÔN được giữ nguyên 100%</strong>)</span>
           </label>
           <div id="ssh-live-terminal" class="terminal-screen terminal-mini hidden"></div>
           <div class="modal-actions">
@@ -520,8 +529,34 @@
 
         <div class="form-grid-2">
           <div class="field">
-            <label for="stream-game-name">Tên Game hiển thị (Tùy chọn)</label>
-            <input id="stream-game-name" type="text" placeholder="Ví dụ: VALORANT, League of Legends..." maxlength="80" />
+            <label for="stream-game-name">Game Thật Hiển Thị &amp; Cày Huy Hiệu Cây Kiếm ⚔️ (Chọn hoặc gõ tên game Discord)</label>
+            <input id="stream-game-name" type="text" list="real-games-datalist" placeholder="VALORANT, League of Legends, Minecraft, Counter-Strike 2..." maxlength="80" />
+            <datalist id="real-games-datalist">
+              <option value="VALORANT"></option>
+              <option value="League of Legends"></option>
+              <option value="Counter-Strike 2"></option>
+              <option value="Minecraft"></option>
+              <option value="Genshin Impact"></option>
+              <option value="Honkai: Star Rail"></option>
+              <option value="Wuthering Waves"></option>
+              <option value="Zenless Zone Zero"></option>
+              <option value="ROBLOX"></option>
+              <option value="Dota 2"></option>
+              <option value="Apex Legends"></option>
+              <option value="Fortnite"></option>
+              <option value="PUBG: BATTLEGROUNDS"></option>
+              <option value="ELDEN RING"></option>
+              <option value="Black Myth: Wukong"></option>
+              <option value="Overwatch"></option>
+              <option value="NARAKA: BLADEPOINT"></option>
+              <option value="Marvel Rivals"></option>
+              <option value="Delta Force"></option>
+              <option value="EA Sports FC 25"></option>
+              <option value="Cyberpunk 2077"></option>
+              <option value="Red Dead Redemption 2"></option>
+              <option value="Hollow Knight"></option>
+              <option value="Stardew Valley"></option>
+            </datalist>
           </div>
           <div class="field">
             <label>Chế độ Go Live Stream</label>
@@ -670,28 +705,103 @@
     </div>
   </div>
 
-  <!-- MODAL: ADMIN TOKEN SWAP -->
+  <!-- MODAL: CUSTOMER WEB PORTAL LINK -->
+  <div id="modal-portal-link" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Link Đăng Nhập Web Cho Khách — <span id="portal-link-modal-tag">VPS-01</span></h3>
+        <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
+      </div>
+      <p class="muted">
+        Tạo link riêng (hạn 30 phút) cho khách mở trình duyệt đăng nhập bằng <strong>Email/Mật khẩu (+ 2FA)</strong> trực tiếp qua IP VPS của họ — không lưu mật khẩu, đỡ bị Token Die!
+      </p>
+      <div id="portal-link-local-warn" class="inline-alert error hidden" style="margin-bottom:10px;">
+        ⚠️ <strong>PUBLIC_HUB_URL</strong> đang là <code>localhost / 127.0.0.1</code> — hãy cấu hình domain/tunnel công khai trong <code>central-host/.env</code> để khách ngoài Internet mở được!
+      </div>
+      <div class="field">
+        <label>Link Cổng Đăng Nhập Tạm Thời (Hạn 30 phút)</label>
+        <div class="copy-line-row">
+          <pre id="portal-link-url-box" class="code-box code-short">Đang tạo...</pre>
+          <button type="button" id="btn-copy-portal-link" class="btn btn-secondary btn-sm">Copy</button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-regen-portal-link" class="btn btn-ghost">Tạo Link Mới</button>
+        <button type="button" id="btn-dm-portal-link" class="btn btn-primary">Gửi Link Qua DM Khách</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADMIN TOKEN SWAP / EMAIL LOGIN -->
   <div id="modal-token" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>Thay Token Từ Xa — <span id="token-modal-tag">VPS-01</span></h3>
+        <h3>Đăng Nhập / Thay Token — <span id="token-modal-tag">VPS-01</span></h3>
         <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
       </div>
-      <p class="muted">Token sẽ gửi thẳng qua WebSocket xác thực xuống đúng VPS này, ghi vào <code>.env</code> (chmod 600), xóa session cũ và restart StreamFarming. Không bao giờ ghi raw token vào log.</p>
-      <form id="admin-token-form" class="stack-md">
-        <input id="token-vps-tag" type="hidden" />
-        <div class="field">
-          <label for="admin-main-token">MAIN_TOKEN mới *</label>
-          <input id="admin-main-token" type="password" autocomplete="off" placeholder="Dán MAIN_TOKEN mới..." required />
-        </div>
-        <div class="field">
-          <label for="admin-alt-token">ALT_TOKEN mới (Tùy chọn)</label>
-          <input id="admin-alt-token" type="password" autocomplete="off" placeholder="Bỏ trống nếu giữ nguyên" />
-        </div>
-        <div class="modal-actions">
-          <button type="submit" class="btn btn-primary">Ghi Token &amp; Restart VPS</button>
-        </div>
-      </form>
+      <div class="mini-tabs">
+        <button type="button" class="mini-tab active" data-auth-tab="email">1. Email / Pass (+2FA)</button>
+        <button type="button" class="mini-tab" data-auth-tab="token">2. Dán Token Thủ Công</button>
+      </div>
+      <input id="token-vps-tag" type="hidden" />
+      <div id="admin-auth-pane-email" class="setup-pane active">
+        <p class="muted">Gửi thẳng qua WebSocket xuống VPS này để gọi Discord <code>/auth/login</code> từ chính IP VPS (KHÔNG lưu email/mật khẩu ở DB hay log).</p>
+        <div id="admin-email-alert" class="inline-alert error hidden" style="margin-bottom:10px;"></div>
+        <form id="admin-email-form" class="stack-md">
+          <div class="field">
+            <label for="admin-email-role">Tài khoản cần đăng nhập</label>
+            <select id="admin-email-role">
+              <option value="MAIN">MAIN_TOKEN (Tài khoản chính)</option>
+              <option value="ALT">ALT_TOKEN (Tài khoản phụ Go Live)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="admin-email-input">Email / Số điện thoại Discord *</label>
+            <input id="admin-email-input" type="text" autocomplete="off" placeholder="name@example.com" required />
+          </div>
+          <div class="field">
+            <label for="admin-email-password">Mật khẩu Discord *</label>
+            <input id="admin-email-password" type="password" autocomplete="off" placeholder="Không lưu vào DB..." required />
+          </div>
+          <div class="modal-actions">
+            <button type="submit" id="btn-admin-email-submit" class="btn btn-primary">Đăng Nhập Qua IP VPS</button>
+          </div>
+        </form>
+        <form id="admin-mfa-form" class="stack-md hidden">
+          <div class="field">
+            <label for="admin-mfa-method">Phương thức 2FA</label>
+            <select id="admin-mfa-method">
+              <option value="totp">Authenticator (6 số)</option>
+              <option value="backup">Backup Code</option>
+              <option value="sms">SMS</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="admin-mfa-code">Mã xác minh 2FA *</label>
+            <input id="admin-mfa-code" type="text" autocomplete="off" placeholder="123456" required />
+          </div>
+          <div class="modal-actions">
+            <button type="button" id="btn-admin-mfa-cancel" class="btn btn-ghost">Quay lại</button>
+            <button type="submit" id="btn-admin-mfa-submit" class="btn btn-primary">Xác Minh 2FA</button>
+          </div>
+        </form>
+      </div>
+      <div id="admin-auth-pane-token" class="setup-pane">
+        <p class="muted">Token sẽ gửi thẳng qua WebSocket xác thực xuống đúng VPS này, ghi vào <code>.env</code> (chmod 600), xóa session cũ và restart StreamFarming. Không bao giờ ghi raw token vào log.</p>
+        <form id="admin-token-form" class="stack-md">
+          <div class="field">
+            <label for="admin-main-token">MAIN_TOKEN mới *</label>
+            <input id="admin-main-token" type="password" autocomplete="off" placeholder="Dán MAIN_TOKEN mới..." required />
+          </div>
+          <div class="field">
+            <label for="admin-alt-token">ALT_TOKEN mới (Tùy chọn)</label>
+            <input id="admin-alt-token" type="password" autocomplete="off" placeholder="Bỏ trống nếu giữ nguyên" />
+          </div>
+          <div class="modal-actions">
+            <button type="submit" class="btn btn-primary">Ghi Token &amp; Restart VPS</button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 

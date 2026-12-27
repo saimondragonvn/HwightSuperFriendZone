@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_SUSPEND=1
 
 # ============================================================================
 # 1-CLICK SETUP CHO VPS 15K (UBUNTU 22.04+ / 512MB RAM)
@@ -36,14 +38,98 @@ echo "============================================================"
 echo "  1-CLICK SETUP STREAMFARMING + VPS AGENT [${VPS_TAG}]"
 echo "============================================================"
 
-# 1. Kiem tra Internet
-echo "[1/7] Kiem tra ket noi Internet..."
-EXTERNAL_IP="$(curl -fsS --max-time 8 https://api.ipify.org || true)"
+get_ext_ip() {
+  local ip=""
+  ip="$(curl -fsS --connect-timeout 5 --max-time 8 https://api.ipify.org 2>/dev/null || curl -fsS --connect-timeout 5 --max-time 8 https://ipv4.icanhazip.com 2>/dev/null || curl -fsS --connect-timeout 5 --max-time 8 https://ifconfig.me/ip 2>/dev/null || true)"
+  printf '%s' "$ip" | tr -d '[:space:]'
+}
+
+check_discord_gateway_http() {
+  curl -sS -o /dev/null -w "%{http_code}" --connect-timeout 6 --max-time 10 -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)" https://discord.com/api/v9/gateway 2>/dev/null || echo "000"
+}
+
+find_changeip_bin() {
+  for p in /usr/local/bin/changeip /usr/bin/changeip /sbin/changeip /bin/changeip /root/changeip; do
+    if [ -x "$p" ]; then echo "$p"; return 0; fi
+  done
+  command -v changeip 2>/dev/null || true
+}
+
+run_changeip_choice() {
+  local bin="$1"
+  local choice="$2"
+  if command -v timeout >/dev/null 2>&1; then
+    (sleep 1; printf '%s\n\n' "$choice") | timeout 25 "$bin" >/dev/null 2>&1 || true
+  else
+    (sleep 1; printf '%s\n\n' "$choice") | "$bin" >/dev/null 2>&1 || true
+  fi
+}
+
+run_changeip_choice_pty() {
+  local bin="$1"
+  local choice="$2"
+  if command -v script >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
+    (sleep 1; printf '%s\n\n' "$choice") | timeout 25 script -qec "$bin" /dev/null >/dev/null 2>&1 || true
+  fi
+}
+
+# 1. Kiem tra Internet & tu dong changeip tim IP sach Discord (A-Z)
+echo "[1/7] Kiem tra Internet & tu dong changeip tim IP sach Discord..."
+CHANGEIP_BIN="$(find_changeip_bin)"
+EXTERNAL_IP="$(get_ext_ip)"
+if [ -z "$EXTERNAL_IP" ] && [ -n "$CHANGEIP_BIN" ]; then
+  echo "[INFO] VPS moi chua co Internet -> Tu dong chay changeip (thu lan luot 1, 2, 3, 4)..."
+  for CH in 1 2 3 4; do
+    run_changeip_choice "$CHANGEIP_BIN" "$CH"
+    sleep 4
+    EXTERNAL_IP="$(get_ext_ip)"
+    if [ -z "$EXTERNAL_IP" ]; then
+      run_changeip_choice_pty "$CHANGEIP_BIN" "$CH"
+      sleep 4
+      EXTERNAL_IP="$(get_ext_ip)"
+    fi
+    if [ -n "$EXTERNAL_IP" ]; then
+      echo "[OK] Da tu dong bat mang qua changeip (#${CH}) -> IP: ${EXTERNAL_IP}"
+      break
+    fi
+  done
+fi
 if [ -z "$EXTERNAL_IP" ]; then
-  echo "[LOI] VPS chua co Internet! Hay chay lenh: changeip roi chay lai."
+  echo "[LOI] VPS chua co Internet du da thu tu dong changeip! Hay kiem tra lai mang tren VNC Console."
   exit 1
 fi
-echo "[OK] IP hien tai cua VPS: ${EXTERNAL_IP}"
+DC_CODE="$(check_discord_gateway_http)"
+if [ "$DC_CODE" = "200" ]; then
+  echo "[OK] IP hien tai cua VPS: ${EXTERNAL_IP} & SACH voi Discord API (HTTP 200)!"
+elif [ -n "$CHANGEIP_BIN" ]; then
+  echo "[WARN] IP hien tai (${EXTERNAL_IP}) bi Discord/Cloudflare chan (HTTP ${DC_CODE}) -> Tu dong chay changeip tim IP sach..."
+  OLD_IP="$EXTERNAL_IP"
+  for CH in 1 2 3 4; do
+    run_changeip_choice "$CHANGEIP_BIN" "$CH"
+    sleep 4
+    NEW_IP="$(get_ext_ip)"
+    if [ -z "$NEW_IP" ] || [ "$NEW_IP" = "$OLD_IP" ]; then
+      run_changeip_choice_pty "$CHANGEIP_BIN" "$CH"
+      sleep 4
+      NEW_IP="$(get_ext_ip)"
+    fi
+    if [ -n "$NEW_IP" ]; then
+      EXTERNAL_IP="$NEW_IP"
+      DC_CODE="$(check_discord_gateway_http)"
+      if [ "$DC_CODE" = "200" ]; then
+        echo "[OK] Da tu dong xoay sang IP sach Discord: ${EXTERNAL_IP} (chon #${CH}, HTTP 200)!"
+        break
+      else
+        echo "[WARN] Chon #${CH} -> IP ${EXTERNAL_IP} van dinh Discord HTTP ${DC_CODE}, thu nha mang tiep theo..."
+      fi
+    fi
+  done
+  if [ "$DC_CODE" != "200" ]; then
+    echo "[WARN] IP ${EXTERNAL_IP} hien van nhan HTTP ${DC_CODE} tu Discord — van tiep tuc cai dat, VPS Agent se tu xoay IP tiep."
+  fi
+else
+  echo "[OK] IP hien tai cua VPS: ${EXTERNAL_IP} (Discord HTTP: ${DC_CODE})"
+fi
 
 # 2. Tao 1.5GB Swap RAM (bat buoc cho VPS 15k-16k 512MB RAM; an toan neu la container LXC/OpenVZ)
 echo "[2/7] Kiem tra & bat Swap RAM 1.5GB..."
@@ -70,9 +156,9 @@ fi
 echo "[3/7] Kiem tra Node.js 22 LTS..."
 if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 20 ]; then
   apt-get update -y
-  apt-get install -y curl ca-certificates gnupg git unzip tar
-  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-  apt-get install -y nodejs
+  apt-get install -y --no-install-recommends curl ca-certificates gnupg git unzip tar
+  curl -fsSL --connect-timeout 15 --max-time 60 https://deb.nodesource.com/setup_22.x | bash -
+  apt-get install -y --no-install-recommends nodejs
 fi
 echo "[OK] Node: $(node -v) | npm: $(npm -v)"
 
@@ -83,7 +169,7 @@ mkdir -p "$TOOL_DIR"
 if [ -n "$SOURCE_URL" ]; then
   if echo "$SOURCE_URL" | grep -Eq '\.tar\.gz(\?.*)?$|\.tgz(\?.*)?$'; then
     TMP_TAR="/tmp/streamfarming_src.tar.gz"
-    curl -fsSL "$SOURCE_URL" -o "$TMP_TAR"
+    curl -fsSL --connect-timeout 15 --max-time 90 "$SOURCE_URL" -o "$TMP_TAR"
     tar -xzf "$TMP_TAR" -C "$TOOL_DIR"
     rm -f "$TMP_TAR"
   else
@@ -97,23 +183,25 @@ if [ -n "$SOURCE_URL" ]; then
 elif [ ! -f "${TOOL_DIR}/package.json" ]; then
   echo "[INFO] VPS moi trang -> Tu dong tai goi StreamFarming rieng tu tu Host (${HUB_URL})..."
   TMP_TAR="/tmp/sf_builtin_src.tar.gz"
-  if curl -fsSL -H "X-Agent-Secret: ${AGENT_SECRET}" "${HUB_URL}/install/streambadge.tar.gz?tag=${VPS_TAG}" -o "$TMP_TAR"; then
+  if curl -fsSL --connect-timeout 15 --max-time 90 -H "X-Agent-Secret: ${AGENT_SECRET}" "${HUB_URL}/install/streambadge.tar.gz?tag=${VPS_TAG}" -o "$TMP_TAR"; then
     tar -xzf "$TMP_TAR" -C "$TOOL_DIR"
     rm -f "$TMP_TAR"
+    echo "[OK] Da tai & giai nen source StreamFarming vao ${TOOL_DIR}."
   fi
 fi
 
 if [ -f "${TOOL_DIR}/package.json" ]; then
-  echo "[INFO] Dang cai dependencies cho StreamFarming (gioi han RAM cho VPS 15k)..."
+  echo "[INFO] Dang cai dependencies cho StreamFarming (bo devDeps, gioi han RAM cho VPS 15k)..."
   export NODE_OPTIONS="--max-old-space-size=384"
   (
     cd "$TOOL_DIR"
-    npm install --no-audit --no-fund --prefer-offline
+    npm install --omit=dev --no-audit --no-fund --prefer-offline --maxsockets=4
+    echo "[OK] Da cai xong thu vien npm co ban."
     # Tu dong fix @lng2004/node-datachannel cho Ubuntu 22.04 GLIBC < 2.38
     if grep -q '"@dank074/discord-video-stream"' package.json; then
       if ! node -e 'import("@lng2004/node-datachannel").then(() => process.exit(0)).catch(() => process.exit(1))' >/dev/null 2>&1; then
         echo "[INFO] Ap dung ban tuong thich @lng2004/node-datachannel cho Ubuntu 22.04..."
-        npm install --no-save --no-audit --no-fund @lng2004/node-datachannel@0.32.0-20260202
+        npm install --no-save --no-audit --no-fund --maxsockets=4 @lng2004/node-datachannel@0.32.0-20260202
         rm -rf node_modules/@dank074/discord-video-stream/node_modules/@lng2004/node-datachannel
         MJS="node_modules/@lng2004/node-datachannel/dist/esm/lib/index.mjs"
         if [ -f "$MJS" ] && ! grep -q "VP8RtpPacketizer" "$MJS"; then
@@ -123,12 +211,14 @@ if [ -f "${TOOL_DIR}/package.json" ]; then
     fi
     # Build ban gon dist/index.js neu co script build:vps (giam manh RAM so voi tsx)
     if grep -q '"build:vps"' package.json && [ ! -f dist/index.js ]; then
+      echo "[INFO] Dang build ban gon dist/index.js (tiet kiem RAM)..."
       npx --yes esbuild src/index.ts --bundle --splitting --platform=node --format=esm --packages=external --outdir=dist || true
     fi
     if [ ! -f .env ] && [ -f .env.example ]; then
       cp .env.example .env
       chmod 600 .env
     fi
+    touch .sf_deps_ready
   )
 else
   echo "[CANH BAO] Chua thay ${TOOL_DIR}/package.json. Hay upload source StreamFarming vao ${TOOL_DIR} (hoac truyen --source)."
@@ -166,7 +256,7 @@ rm -f "$TMP_BUNDLE"
 
 (
   cd "$AGENT_DIR"
-  npm install --omit=dev --no-audit --no-fund
+  npm install --omit=dev --no-audit --no-fund --maxsockets=4
 )
 
 # 6. Tao agent.config.json co lap (chmod 600) — toi uu dac biet cho VPS VN IP NAT 512MB RAM

@@ -15,6 +15,8 @@ const {
   validateTokenCandidate,
   normalizeHexColor,
   validateExpiryDate,
+  computeDaysUntilExpiry,
+  redactSecrets,
 } = require('../utils/security');
 
 const {
@@ -49,6 +51,7 @@ function parseCookies(header) {
 function createWebServer({ config, db }) {
   const app = express();
   const server = http.createServer(app);
+  server.requestTimeout = 540000;
   const io = new SocketIOServer(server, {
     cors: { origin: false },
     pingInterval: 15000,
@@ -57,6 +60,8 @@ function createWebServer({ config, db }) {
   });
 
   const expectedSessionToken = computeAdminSessionToken(config.adminKey);
+  const portalRestartCooldowns = new Map();
+  const portalLoginAttempts = new Map();
   let hubRef = null;
   let botRef = null;
 
@@ -112,6 +117,106 @@ function createWebServer({ config, db }) {
     ];
     if (isSecure) cookieParts.push('Secure');
     res.setHeader('Set-Cookie', cookieParts.join('; '));
+  }
+
+  function setPortalCookie(res, req, rawToken, maxAgeSec = 1800) {
+    const isSecure =
+      req.secure ||
+      req.headers['x-forwarded-proto'] === 'https' ||
+      config.publicHubUrl.startsWith('https://');
+    const cookieParts = [
+      `sf_portal_session=${encodeURIComponent(rawToken)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${Math.max(60, Math.floor(maxAgeSec))}`,
+    ];
+    if (isSecure) cookieParts.push('Secure');
+    res.setHeader('Set-Cookie', cookieParts.join('; '));
+  }
+
+  function resolvePortalRequest(req) {
+    const headerTok = String(req.headers['x-portal-token'] || '').trim();
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieTok = String(cookies.sf_portal_session || '').trim();
+    const raw = headerTok || cookieTok;
+    if (!raw) return null;
+    return db.resolvePortalSession(raw);
+  }
+
+  function requirePortal(req, res, next) {
+    const resolved = resolvePortalRequest(req);
+    if (!resolved) {
+      return res.status(401).json({
+        ok: false,
+        state: 'PORTAL_EXPIRED',
+        error: 'Link đăng nhập web đã hết hạn hoặc không hợp lệ. Hãy bấm lại nút "Đăng Nhập Web" trên Discord để lấy link mới.',
+      });
+    }
+    req.portal = resolved;
+    return next();
+  }
+
+  function sanitizeNodeForPortal(node, sessionExpiresAt) {
+    return {
+      vps_tag: node.vps_tag,
+      status: node.status,
+      connected: hubRef ? hubRef.isAgentOnline(node.vps_tag) : false,
+      account_tag: node.account_tag || '',
+      stream_enabled: Boolean(node.stream_enabled ?? 1),
+      external_ip: node.external_ip || '',
+      expires_at: node.expires_at || '',
+      days_left: computeDaysUntilExpiry(node.expires_at),
+      last_error: node.last_error ? redactSecrets(node.last_error).slice(0, 260) : '',
+      notes: node.notes || '',
+      portal_expires_at: sessionExpiresAt,
+    };
+  }
+
+  function checkPortalLoginRateLimit(vpsTag) {
+    const key = String(vpsTag || '').toUpperCase();
+    const now = Date.now();
+    const windowMs = 10 * 60 * 1000;
+    const minGapMs = Number(config.portalLoginCooldownMs ?? 10000);
+    const maxAttempts = 6;
+    const rec = portalLoginAttempts.get(key) || { timestamps: [] };
+    rec.timestamps = rec.timestamps.filter((t) => now - t < windowMs);
+    const lastTs = rec.timestamps[rec.timestamps.length - 1] || 0;
+    if (minGapMs > 0 && lastTs > 0 && now - lastTs < minGapMs) {
+      const waitSec = Math.max(1, Math.ceil((minGapMs - (now - lastTs)) / 1000));
+      return {
+        ok: false,
+        error: `Vui lòng đợi thêm ${waitSec} giây rồi thử đăng nhập lại (chống spam Discord).`,
+      };
+    }
+    if (rec.timestamps.length >= maxAttempts) {
+      return {
+        ok: false,
+        error: 'Bạn đã thử đăng nhập quá 6 lần trong 10 phút. Vui lòng tạm nghỉ để bảo vệ IP VPS và tài khoản Discord.',
+      };
+    }
+    rec.timestamps.push(now);
+    portalLoginAttempts.set(key, rec);
+    return { ok: true };
+  }
+
+  function buildPortalUrlForNode(node, { ttlMinutes = 30, createdBy = 'admin', overrideBaseUrl = '' } = {}) {
+    const session = db.createPortalSession({
+      vpsTag: node.vps_tag,
+      customerDiscordId: node.customer_discord_id,
+      ttlMinutes,
+      createdBy,
+    });
+    const base = String(overrideBaseUrl || config.publicHubUrl || '')
+      .trim()
+      .replace(/\/+$/, '');
+    const portalUrl = `${base}/portal?t=${encodeURIComponent(session.token)}`;
+    return {
+      ...session,
+      baseUrl: base,
+      portalUrl,
+      isLocalHub: /localhost|127\.0\.0\.1/i.test(base),
+    };
   }
 
   // ==================== PUBLIC HEALTH & 1-CLICK INSTALLER ====================
@@ -448,6 +553,10 @@ function createWebServer({ config, db }) {
 
   // Cài tự động qua SSH trực tiếp từ Web Dashboard (KHÔNG lưu mật khẩu SSH vào SQLite!)
   app.post('/api/vps/:tag/ssh-provision', requireAdmin, async (req, res) => {
+    // Cho phép phiên cài SSH trên VPS 512MB chạy tối đa ~9 phút mà không bị Node HTTP timeout (mặc định 5 phút) cắt sớm
+    if (typeof req.setTimeout === 'function') req.setTimeout(540000);
+    if (typeof res.setTimeout === 'function') res.setTimeout(540000);
+
     const tag = String(req.params.tag || '').trim().toUpperCase();
     const node = db.getVpsByTag(tag);
     if (!node) {
@@ -478,6 +587,7 @@ function createWebServer({ config, db }) {
       toolDir,
       sourceUrl,
       keepExistingTool,
+      getAgentConnectedAt: () => (hubRef ? hubRef.getAgentConnectedAt(node.vps_tag) : 0),
       onLog(line) {
         if (hubRef) hubRef.broadcastSshLog(node.vps_tag, line);
       },
@@ -660,6 +770,285 @@ function createWebServer({ config, db }) {
       ...result,
       node: hubRef ? hubRef.sanitizeNodeForAdmin(db.getVpsByTag(tag)) : db.getVpsByTag(tag),
     });
+  });
+
+  // ==================== CUSTOMER WEB LOGIN PORTAL ====================
+
+  app.get('/portal', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const qToken = String(req.query.t || '').trim();
+    if (qToken) {
+      const resolved = db.resolvePortalSession(qToken);
+      if (resolved) {
+        const remainSec = Math.max(60, Math.floor((resolved.session.expires_at - Date.now()) / 1000));
+        setPortalCookie(res, req, qToken, remainSec);
+        return res.redirect(302, '/portal');
+      }
+    }
+    return res.sendFile(path.join(__dirname, 'public', 'portal.html'));
+  });
+
+  app.get('/api/portal/status', requirePortal, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      node: sanitizeNodeForPortal(req.portal.node, req.portal.session.expires_at),
+    });
+  });
+
+  app.post('/api/portal/logout', (_req, res) => {
+    res.setHeader('Set-Cookie', 'sf_portal_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/portal/login', requirePortal, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { node, session } = req.portal;
+    const login = String(req.body?.login || '').trim();
+    const password = String(req.body?.password || '');
+    const accountRole = String(req.body?.accountRole || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+
+    if (!login || !password) {
+      return res.status(400).json({
+        ok: false,
+        state: 'INVALID_INPUT',
+        error: 'Vui lòng nhập đầy đủ Email / Số điện thoại và Mật khẩu Discord.',
+      });
+    }
+
+    const rateCheck = checkPortalLoginRateLimit(node.vps_tag);
+    if (!rateCheck.ok) {
+      return res.status(429).json({
+        ok: false,
+        state: 'RATE_LIMITED',
+        error: rateCheck.error,
+      });
+    }
+
+    if (!hubRef) {
+      return res.status(503).json({ ok: false, state: 'UNAVAILABLE', error: 'AgentHub chưa sẵn sàng.' });
+    }
+
+    const result = await hubRef.loginWithEmailOnVps(node.vps_tag, {
+      login,
+      password,
+      accountRole,
+      actor: `customer:${session.customer_discord_id}:portal`,
+    });
+
+    const freshNode = db.getVpsByTag(node.vps_tag) || node;
+    const httpCode = result.ok
+      ? 200
+      : result.state === 'MFA_REQUIRED'
+      ? 200
+      : result.state === 'RATE_LIMITED'
+      ? 429
+      : result.offline
+      ? 503
+      : 400;
+
+    return res.status(httpCode).json({
+      ...result,
+      node: sanitizeNodeForPortal(freshNode, session.expires_at),
+    });
+  });
+
+  app.post('/api/portal/mfa', requirePortal, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { node, session } = req.portal;
+    const mfaSessionId = String(req.body?.mfaSessionId || '').trim();
+    const method = String(req.body?.method || 'totp').trim().toLowerCase();
+    const code = String(req.body?.code || '').trim();
+
+    if (!mfaSessionId) {
+      return res.status(400).json({
+        ok: false,
+        state: 'INVALID_INPUT',
+        error: 'Thiếu mã phiên xác minh 2FA.',
+      });
+    }
+
+    if (!hubRef) {
+      return res.status(503).json({ ok: false, state: 'UNAVAILABLE', error: 'AgentHub chưa sẵn sàng.' });
+    }
+
+    const result = await hubRef.submitMfaOnVps(node.vps_tag, {
+      mfaSessionId,
+      method,
+      code,
+      actor: `customer:${session.customer_discord_id}:portal`,
+    });
+
+    const freshNode = db.getVpsByTag(node.vps_tag) || node;
+    const httpCode = result.ok || result.state === 'MFA_SMS_SENT' ? 200 : result.offline ? 503 : 400;
+
+    return res.status(httpCode).json({
+      ...result,
+      node: sanitizeNodeForPortal(freshNode, session.expires_at),
+    });
+  });
+
+  app.post('/api/portal/token', requirePortal, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { node, session } = req.portal;
+    const mainCheck = validateTokenCandidate(req.body?.mainToken);
+    if (!mainCheck.ok) {
+      return res.status(400).json({ ok: false, error: mainCheck.error });
+    }
+
+    let altToken = '';
+    if (req.body?.altToken && String(req.body.altToken).trim()) {
+      const altCheck = validateTokenCandidate(req.body.altToken);
+      if (!altCheck.ok) {
+        return res.status(400).json({ ok: false, error: `ALT_TOKEN: ${altCheck.error}` });
+      }
+      altToken = altCheck.value;
+    }
+
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    const result = await hubRef.updateTokenOnVps(node.vps_tag, {
+      mainToken: mainCheck.value,
+      altToken,
+      actor: `customer:${session.customer_discord_id}:portal`,
+    });
+
+    const freshNode = db.getVpsByTag(node.vps_tag) || node;
+    return res.status(result.ok ? 200 : 400).json({
+      ...result,
+      node: sanitizeNodeForPortal(freshNode, session.expires_at),
+    });
+  });
+
+  app.post('/api/portal/restart', requirePortal, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { node, session } = req.portal;
+    const cdKey = `${session.customer_discord_id}:${node.vps_tag}`;
+    const cdMs = (config.restartCooldownSeconds || 30) * 1000;
+    const now = Date.now();
+    const lastUsed = portalRestartCooldowns.get(cdKey) || 0;
+    if (now - lastUsed < cdMs) {
+      const remainSec = Math.ceil((cdMs - (now - lastUsed)) / 1000);
+      return res.status(429).json({
+        ok: false,
+        error: `Bạn vừa khởi động lại VPS ${node.vps_tag}. Vui lòng đợi thêm ${remainSec} giây.`,
+      });
+    }
+
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    portalRestartCooldowns.set(cdKey, now);
+    const result = await hubRef.controlVpsProcess(
+      node.vps_tag,
+      'restart',
+      `customer:${session.customer_discord_id}:portal`
+    );
+    const freshNode = db.getVpsByTag(node.vps_tag) || node;
+    return res.status(result.ok ? 200 : 400).json({
+      ...result,
+      node: sanitizeNodeForPortal(freshNode, session.expires_at),
+    });
+  });
+
+  // ==================== ADMIN PORTAL LINK & EMAIL/PASS HELPER ====================
+
+  app.post('/api/vps/:tag/portal-link', requireAdmin, (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const node = db.getVpsByTag(tag);
+    if (!node) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+    const ttlMinutes = Math.max(5, Math.min(1440, Number(req.body?.ttlMinutes) || 30));
+    const overrideBaseUrl = String(req.body?.hubUrl || '').trim();
+    const linkInfo = buildPortalUrlForNode(node, {
+      ttlMinutes,
+      createdBy: 'admin:web',
+      overrideBaseUrl,
+    });
+    return res.json({
+      ok: true,
+      vps_tag: node.vps_tag,
+      portalUrl: linkInfo.portalUrl,
+      expiresAt: linkInfo.expiresAt,
+      ttlMinutes: linkInfo.ttlMinutes,
+      isLocalHub: linkInfo.isLocalHub,
+    });
+  });
+
+  app.post('/api/vps/:tag/send-portal-dm', requireAdmin, async (req, res) => {
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const node = db.getVpsByTag(tag);
+    if (!node) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+    if (!botRef || !botRef.notifier) {
+      return res.status(503).json({ ok: false, error: 'Discord Bot chưa sẵn sàng để gửi DM.' });
+    }
+    const ttlMinutes = Math.max(5, Math.min(1440, Number(req.body?.ttlMinutes) || 30));
+    const linkInfo = buildPortalUrlForNode(node, {
+      ttlMinutes,
+      createdBy: 'admin:dm',
+    });
+    const dmRes = await botRef.notifier.sendPortalLinkDm(node, {
+      portalUrl: linkInfo.portalUrl,
+      ttlMinutes: linkInfo.ttlMinutes,
+    });
+    return res.status(dmRes.ok ? 200 : 400).json({
+      ...dmRes,
+      portalUrl: linkInfo.portalUrl,
+      expiresAt: linkInfo.expiresAt,
+      isLocalHub: linkInfo.isLocalHub,
+    });
+  });
+
+  app.post('/api/vps/:tag/email-login', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const node = db.getVpsByTag(tag);
+    if (!node) {
+      return res.status(404).json({ ok: false, error: `Không tìm thấy VPS [${tag}].` });
+    }
+
+    const login = String(req.body?.login || '').trim();
+    const password = String(req.body?.password || '');
+    const accountRole = String(req.body?.accountRole || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+    if (!login || !password) {
+      return res.status(400).json({
+        ok: false,
+        state: 'INVALID_INPUT',
+        error: 'Vui lòng nhập đầy đủ Email / SĐT và Mật khẩu Discord.',
+      });
+    }
+
+    const rateCheck = checkPortalLoginRateLimit(node.vps_tag);
+    if (!rateCheck.ok) {
+      return res.status(429).json({ ok: false, state: 'RATE_LIMITED', error: rateCheck.error });
+    }
+
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    const result = await hubRef.loginWithEmailOnVps(tag, {
+      login,
+      password,
+      accountRole,
+      actor: 'admin:web',
+    });
+    const httpCode = result.ok || result.state === 'MFA_REQUIRED' ? 200 : result.state === 'RATE_LIMITED' ? 429 : 400;
+    return res.status(httpCode).json(result);
+  });
+
+  app.post('/api/vps/:tag/email-login-mfa', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const mfaSessionId = String(req.body?.mfaSessionId || '').trim();
+    const method = String(req.body?.method || 'totp').trim().toLowerCase();
+    const code = String(req.body?.code || '').trim();
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    const result = await hubRef.submitMfaOnVps(tag, {
+      mfaSessionId,
+      method,
+      code,
+      actor: 'admin:web',
+    });
+    const httpCode = result.ok || result.state === 'MFA_SMS_SENT' ? 200 : 400;
+    return res.status(httpCode).json(result);
   });
 
   app.post('/api/vps/:tag/token', requireAdmin, async (req, res) => {

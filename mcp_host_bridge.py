@@ -34,6 +34,7 @@ RENEWAL_FILE = BASE_DIR / "config" / "host_renewal.json"
 CODE_DEPLOY_FILES = [
     "bot.py",
     "core_services.py",
+    "streamfarm_bridge.py",
     "main.py",
     "app.py",
     "requirements.txt",
