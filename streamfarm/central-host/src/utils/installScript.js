@@ -80,6 +80,7 @@ function readAgentSourceBundle(vpsAgentDir) {
     'src/tokenDetector.js',
     'src/tokenUpdater.js',
     'src/discordAuth.js',
+    'src/discordRemoteAuth.js',
     'src/streamConfigUpdater.js',
     'src/ipRotator.js',
     'src/metrics.js',

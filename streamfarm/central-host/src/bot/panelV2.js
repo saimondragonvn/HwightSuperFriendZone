@@ -667,8 +667,8 @@ function buildPortalLoginCardPayload({ node, portalUrl, ttlMinutes = 30, isLocal
   if (linkCheck.ok) {
     buttons.push(
       makeButton({
-        label: 'Mở Trang Đăng Nhập Mail/Pass',
-        emoji: '🌐',
+        label: 'Quét Mã QR Đăng Nhập',
+        emoji: '📱',
         style: ButtonStyle.Link,
         url: linkCheck.value,
       })
@@ -685,16 +685,16 @@ function buildPortalLoginCardPayload({ node, portalUrl, ttlMinutes = 30, isLocal
 
   const lines = [
     `Bấm nút bên dưới để mở **cổng đăng nhập riêng** cho VPS **\`${node.vps_tag}\`** (hạn **${ttlMinutes} phút**):`,
-    '- Đăng nhập trực tiếp bằng **Email / SĐT + Mật khẩu Discord** (hỗ trợ **2FA / Backup Code / SMS**).',
-    '- Yêu cầu chạy **thẳng từ IP VPS của bạn** để đồng bộ thiết bị, đỡ bị Token Die hơn copy Token từ máy khác.',
-    '- **Không lưu Email, Mật khẩu hay mã 2FA** ở DB/log.',
+    '- **Khuyên dùng: Quét mã QR bằng App Discord trên điện thoại** (giống đăng nhập Discord chính thức — **không cần nhập mật khẩu, không CAPTCHA, hạn chế Reset Pass**!).',
+    '- Hỗ trợ dự phòng: **Dán Token thủ công** ngay trong trang (hoặc nút bên dưới).',
+    '- Toàn bộ phiên QR chạy **thẳng trên IP VPS của bạn** và tự xóa khóa mã hóa ngay sau khi đăng nhập xong.',
     isLocalHub
       ? '\n> ⚠️ **Lưu ý Admin:** `PUBLIC_HUB_URL` đang là `localhost/127.0.0.1` nên khách ngoài Internet chưa mở được link này — hãy cấu hình domain/tunnel công khai.'
       : null,
   ].filter(Boolean);
 
   return buildEphemeralNoticeV2({
-    title: `🌐 Đăng Nhập Web Riêng — ${node.vps_tag}`,
+    title: `📱 Đăng Nhập QR Discord — ${node.vps_tag}`,
     body: lines.join('\n'),
     footer: 'Tuyệt đối không gửi link tạm này cho người khác. Quá 30 phút link tự vô hiệu.',
     actionRows: [new ActionRowBuilder().addComponents(...buttons)],

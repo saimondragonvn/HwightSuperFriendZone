@@ -5,6 +5,7 @@ const { spawn } = require('child_process');
 const { updateTokenFiles, updateRoleTokenFile, resolveToolFile } = require('./tokenUpdater');
 const { applyStreamConfigUpdate } = require('./streamConfigUpdater');
 const { DiscordAuthClient } = require('./discordAuth');
+const { DiscordRemoteAuthManager } = require('./discordRemoteAuth');
 const defaultIpRotator = require('./ipRotator');
 
 class ToolProcessManager {
@@ -17,6 +18,7 @@ class ToolProcessManager {
     onExternalIpChange,
     ipRotator = defaultIpRotator,
     discordAuth = null,
+    remoteAuth = null,
   }) {
     this.config = config;
     this.detector = detector;
@@ -26,6 +28,11 @@ class ToolProcessManager {
     this.onExternalIpChange = onExternalIpChange;
     this.ipRotator = ipRotator;
     this.discordAuth = discordAuth || new DiscordAuthClient(config);
+    this.remoteAuth =
+      remoteAuth ||
+      new DiscordRemoteAuthManager(config, {
+        onTokenReceived: ({ role, token }) => this.applyRoleTokenAndRestart({ role, token }),
+      });
 
     this.child = null;
     this.status = 'STOPPED';
@@ -577,6 +584,18 @@ class ToolProcessManager {
         }
       }, 3500);
     });
+  }
+
+  async startQrLogin({ accountRole = 'MAIN' } = {}) {
+    return this.remoteAuth.startQrSession({ accountRole });
+  }
+
+  getQrLoginStatus(qrSessionId) {
+    return this.remoteAuth.getQrStatus(qrSessionId);
+  }
+
+  cancelQrLogin(qrSessionId) {
+    return this.remoteAuth.cancelQrSession(qrSessionId);
   }
 
   async loginWithEmailAndRestart({ login, password, accountRole = 'MAIN' }) {

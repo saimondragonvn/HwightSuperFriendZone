@@ -582,4 +582,8 @@ class DiscordAuthClient {
 module.exports = {
   DiscordAuthClient,
   normalizeProxyUrl,
+  readEnvValueFromFile,
+  loadProxyAgentFromToolDir,
+  loadFingerprintHeaders,
+  httpPostJson,
 };

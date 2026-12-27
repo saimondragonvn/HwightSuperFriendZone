@@ -5,10 +5,25 @@
 
   const state = {
     node: null,
+    activeTab: 'qr',
+    qrSessionId: '',
+    qrExpiresAt: 0,
+    qrPollTimer: null,
+    qrTickTimer: null,
+    qrAutoStarted: false,
     mfaSessionId: '',
     mfaMethod: 'totp',
     mfaMethods: { totp: true, sms: false, backup: true, webauthn: false },
   };
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
   function showAlert(msg, kind = 'error') {
     const el = $('portal-alert');
@@ -23,6 +38,7 @@
   }
 
   function showExpired(msg) {
+    stopQrPolling();
     $('portal-app-view').classList.add('hidden');
     $('portal-expired-view').classList.remove('hidden');
     if (msg) $('portal-expired-msg').textContent = msg;
@@ -36,6 +52,13 @@
       case 'STOPPED': return 'TẠM DỪNG';
       default: return 'OFFLINE';
     }
+  }
+
+  function formatCountdown(msRemain) {
+    const sec = Math.max(0, Math.floor(msRemain / 1000));
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
   }
 
   function renderNode(node) {
@@ -72,13 +95,185 @@
     $('portal-app-view').classList.remove('hidden');
   }
 
+  function stopQrPolling() {
+    if (state.qrPollTimer) {
+      clearInterval(state.qrPollTimer);
+      state.qrPollTimer = null;
+    }
+    if (state.qrTickTimer) {
+      clearInterval(state.qrTickTimer);
+      state.qrTickTimer = null;
+    }
+  }
+
+  function setQrOverlay(htmlOrText, dimmed = true, show = true) {
+    const box = $('portal-qr-box');
+    const ov = $('portal-qr-overlay');
+    box.classList.toggle('is-dimmed', Boolean(dimmed));
+    ov.classList.toggle('hidden', !show);
+    if (show) {
+      ov.innerHTML = htmlOrText;
+    }
+  }
+
   function switchTab(name) {
+    state.activeTab = name;
     document.querySelectorAll('.portal-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.ptab === name);
     });
     document.querySelectorAll('.portal-pane').forEach((pane) => {
       pane.classList.toggle('active', pane.id === `portal-pane-${name}`);
     });
+    if (name === 'qr' && state.node && state.node.connected && !state.qrSessionId) {
+      void startQrLogin();
+    }
+  }
+
+  async function portalApi(url, options = {}) {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options,
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (res.status === 401 && data.state === 'PORTAL_EXPIRED') {
+      showExpired(data.error);
+      const err = new Error(data.error || 'PORTAL_EXPIRED');
+      err.expired = true;
+      throw err;
+    }
+    return { status: res.status, data };
+  }
+
+  async function startQrLogin() {
+    stopQrPolling();
+    state.qrSessionId = '';
+    showAlert('');
+    $('portal-qr-refresh-btn').disabled = true;
+    $('portal-qr-cancel-btn').classList.add('hidden');
+    $('portal-qr-timer').textContent = '--:--';
+    setQrOverlay('<span>Đang kết nối Discord tạo mã QR...</span>', true, true);
+
+    try {
+      const accountRole = $('portal-role-select').value || 'MAIN';
+      const { data } = await portalApi('/api/portal/qr/start', {
+        method: 'POST',
+        body: JSON.stringify({ accountRole }),
+      });
+      if (data.node) renderNode(data.node);
+
+      if (!data.ok || !data.qrSvg) {
+        setQrOverlay('<span>Chưa tạo được mã QR</span>', true, true);
+        showAlert(data.error || 'Không thể tạo mã QR Discord lúc này.', 'warn');
+        return;
+      }
+
+      state.qrSessionId = data.qrSessionId;
+      state.qrExpiresAt = Number(data.expiresAt) || Date.now() + 120000;
+      $('portal-qr-svg-wrap').innerHTML = data.qrSvg;
+      setQrOverlay('', false, false);
+      $('portal-qr-cancel-btn').classList.remove('hidden');
+
+      const updateTick = () => {
+        const rem = state.qrExpiresAt - Date.now();
+        $('portal-qr-timer').textContent = formatCountdown(rem);
+        if (rem <= 0 && state.qrTickTimer) {
+          clearInterval(state.qrTickTimer);
+          state.qrTickTimer = null;
+        }
+      };
+      updateTick();
+      state.qrTickTimer = setInterval(updateTick, 1000);
+
+      state.qrPollTimer = setInterval(() => void pollQrStatus(), 1800);
+    } catch (err) {
+      if (!err.expired) {
+        setQrOverlay('<span>Lỗi tạo mã QR</span>', true, true);
+        showAlert('Lỗi kết nối khi tạo mã QR Discord.', 'error');
+      }
+    } finally {
+      $('portal-qr-refresh-btn').disabled = false;
+    }
+  }
+
+  async function pollQrStatus() {
+    if (!state.qrSessionId) return;
+    try {
+      const { data } = await portalApi(
+        `/api/portal/qr/status?id=${encodeURIComponent(state.qrSessionId)}`
+      );
+      if (data.node) renderNode(data.node);
+
+      const st = String(data.state || 'EXPIRED');
+      if (st === 'WAITING_SCAN') {
+        setQrOverlay('', false, false);
+        return;
+      }
+
+      if (st === 'SCANNED') {
+        const u = data.user || {};
+        const avatarHtml = u.avatarUrl && /^https:\/\//i.test(u.avatarUrl)
+          ? `<img class="qr-avatar" src="${escapeHtml(u.avatarUrl)}" alt="" />`
+          : '';
+        setQrOverlay(
+          `${avatarHtml}<div><strong>${escapeHtml(u.username || 'Đã quét!')}</strong></div><div style="font-size:11.5px;color:#374151;">Bấm <strong>Đăng nhập</strong> trên điện thoại</div>`,
+          true,
+          true
+        );
+        showAlert(data.message || 'Đã quét mã QR! Hãy xác nhận trên App Discord điện thoại.', 'warn');
+        return;
+      }
+
+      if (st === 'CONFIRMING') {
+        setQrOverlay('<span>Đang hoàn tất đăng nhập trên VPS...</span>', true, true);
+        return;
+      }
+
+      // Terminal states
+      stopQrPolling();
+      state.qrSessionId = '';
+      $('portal-qr-cancel-btn').classList.add('hidden');
+      $('portal-qr-timer').textContent = '0:00';
+
+      if (st === 'SUCCESS') {
+        setQrOverlay(
+          `<div style="font-size:28px;">✅</div><div><strong>Đăng nhập thành công!</strong></div><div style="font-size:11.5px;color:#374151;">${escapeHtml(data.accountTag || '')}</div>`,
+          true,
+          true
+        );
+        showAlert(data.message || 'Đăng nhập bằng mã QR thành công! Tool đang khởi động lại trên VPS.', 'ok');
+        setTimeout(() => void loadStatus(), 2500);
+        return;
+      }
+
+      setQrOverlay(
+        `<div><strong>${st === 'CANCELLED' ? 'Đã hủy mã QR' : st === 'EXPIRED' ? 'Mã QR đã hết hạn' : 'Chưa hoàn tất'}</strong></div><div style="font-size:11.5px;color:#374151;">Bấm "Tạo mã QR mới"</div>`,
+        true,
+        true
+      );
+      showAlert(data.error || 'Phiên mã QR đã kết thúc.', 'warn');
+    } catch (err) {
+      if (err.expired) stopQrPolling();
+    }
+  }
+
+  async function cancelQrLogin() {
+    const sid = state.qrSessionId;
+    stopQrPolling();
+    state.qrSessionId = '';
+    $('portal-qr-cancel-btn').classList.add('hidden');
+    if (sid) {
+      try {
+        await portalApi('/api/portal/qr/cancel', {
+          method: 'POST',
+          body: JSON.stringify({ qrSessionId: sid }),
+        });
+      } catch {
+        // ignore
+      }
+    }
+    setQrOverlay('<span>Đã hủy mã QR. Bấm "Tạo mã QR mới" để quét lại.</span>', true, true);
+    $('portal-qr-timer').textContent = '--:--';
   }
 
   function setMfaMethod(method) {
@@ -110,12 +305,10 @@
     $('portal-email-form').classList.add('hidden');
     $('portal-mfa-form').classList.remove('hidden');
     $('portal-mfa-code').value = '';
-
     document.querySelectorAll('.mfa-method-btn').forEach((btn) => {
       const m = btn.dataset.mfaMethod;
       btn.classList.toggle('hidden', m === 'sms' && !state.mfaMethods.sms);
     });
-
     setMfaMethod(state.mfaMethods.totp ? 'totp' : state.mfaMethods.backup ? 'backup' : 'sms');
     $('portal-mfa-code').focus();
   }
@@ -127,29 +320,17 @@
     $('portal-mfa-code').value = '';
   }
 
-  async function portalApi(url, options = {}) {
-    const res = await fetch(url, {
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-      ...options,
-    });
-    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-    if (res.status === 401 && data.state === 'PORTAL_EXPIRED') {
-      showExpired(data.error);
-      const err = new Error(data.error || 'PORTAL_EXPIRED');
-      err.expired = true;
-      throw err;
-    }
-    return { status: res.status, data };
-  }
-
   async function loadStatus() {
     try {
       const { status, data } = await portalApi('/api/portal/status');
       if (status === 200 && data.ok && data.node) {
         renderNode(data.node);
         if (!data.node.connected) {
+          setQrOverlay('<span>VPS đang OFFLINE</span>', true, true);
           showAlert('VPS hiện đang mất kết nối (OFFLINE). Vui lòng liên hệ Admin kiểm tra nguồn VPS.', 'warn');
+        } else if (!state.qrAutoStarted && state.activeTab === 'qr') {
+          state.qrAutoStarted = true;
+          void startQrLogin();
         }
       } else {
         showExpired(data.error);
@@ -167,6 +348,15 @@
       showAlert('');
     });
   });
+
+  $('portal-role-select').addEventListener('change', () => {
+    if (state.activeTab === 'qr' && state.node && state.node.connected) {
+      void startQrLogin();
+    }
+  });
+
+  $('portal-qr-refresh-btn').addEventListener('click', () => void startQrLogin());
+  $('portal-qr-cancel-btn').addEventListener('click', () => void cancelQrLogin());
 
   document.querySelectorAll('.mfa-method-btn').forEach((btn) => {
     btn.addEventListener('click', () => setMfaMethod(btn.dataset.mfaMethod));
@@ -186,13 +376,12 @@
     const accountRole = $('portal-role-select').value || 'MAIN';
 
     btn.disabled = true;
-    btn.textContent = 'Đang đăng nhập qua IP VPS...';
+    btn.textContent = 'Đang đăng nhập...';
     try {
       const { data } = await portalApi('/api/portal/login', {
         method: 'POST',
         body: JSON.stringify({ login, password, accountRole }),
       });
-      // Luôn xóa mật khẩu khỏi DOM ngay lập tức sau khi gửi!
       $('portal-password-input').value = '';
       if (data.node) renderNode(data.node);
 
@@ -209,18 +398,13 @@
         return;
       }
 
-      if (data.state === 'CAPTCHA_REQUIRED' || data.state === 'EMAIL_VERIFY_REQUIRED' || data.state === 'RATE_LIMITED') {
-        showAlert(data.error, 'warn');
-        return;
-      }
-
-      showAlert(data.error || 'Đăng nhập thất bại.', 'error');
+      showAlert(data.error || 'Đăng nhập thất bại.', data.state === 'CAPTCHA_REQUIRED' || data.state === 'EMAIL_VERIFY_REQUIRED' || data.state === 'RATE_LIMITED' ? 'warn' : 'error');
     } catch (err) {
       $('portal-password-input').value = '';
       if (!err.expired) showAlert('Lỗi kết nối tới máy chủ.', 'error');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Đăng Nhập An Toàn Qua IP VPS';
+      btn.textContent = 'Vẫn Đăng Nhập Bằng Mail/Pass';
     }
   });
 
@@ -233,13 +417,9 @@
         method: 'POST',
         body: JSON.stringify({ mfaSessionId: state.mfaSessionId, method: 'sms_send' }),
       });
-      if (data.state === 'MFA_SMS_SENT') {
-        showAlert(data.message || 'Đã gửi mã SMS.', 'ok');
-      } else {
-        showAlert(data.error || 'Không thể gửi mã SMS.', 'error');
-      }
+      showAlert(data.state === 'MFA_SMS_SENT' ? data.message || 'Đã gửi mã SMS.' : data.error || 'Không thể gửi SMS.', data.state === 'MFA_SMS_SENT' ? 'ok' : 'error');
     } catch (err) {
-      if (!err.expired) showAlert('Lỗi kết nối khi yêu cầu gửi SMS.', 'error');
+      if (!err.expired) showAlert('Lỗi kết nối khi gửi SMS.', 'error');
     } finally {
       btn.disabled = false;
     }
@@ -254,39 +434,28 @@
     const btn = $('portal-mfa-submit');
     const code = $('portal-mfa-code').value.trim();
     btn.disabled = true;
-    btn.textContent = 'Đang xác minh 2FA...';
     try {
       const { data } = await portalApi('/api/portal/mfa', {
         method: 'POST',
-        body: JSON.stringify({
-          mfaSessionId: state.mfaSessionId,
-          method: state.mfaMethod,
-          code,
-        }),
+        body: JSON.stringify({ mfaSessionId: state.mfaSessionId, method: state.mfaMethod, code }),
       });
       if (data.node) renderNode(data.node);
-
       if (data.ok) {
         resetToEmailStep();
         $('portal-email-input').value = '';
-        showAlert(data.message || 'Xác minh 2FA thành công! Tool đang chạy trên VPS.', 'ok');
+        showAlert(data.message || 'Xác minh 2FA thành công!', 'ok');
         setTimeout(() => void loadStatus(), 2500);
         return;
       }
-
       if (data.state === 'MFA_EXPIRED' || data.state === 'MFA_LOCKED') {
         resetToEmailStep();
-        showAlert(data.error || 'Phiên 2FA đã kết thúc.', 'warn');
-        return;
       }
-
       $('portal-mfa-code').value = '';
       showAlert(data.error || 'Mã 2FA không đúng.', 'error');
     } catch (err) {
       if (!err.expired) showAlert('Lỗi kết nối khi xác minh 2FA.', 'error');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Xác Minh 2FA & Khởi Động Tool';
     }
   });
 
@@ -306,13 +475,8 @@
       $('portal-main-token').value = '';
       $('portal-alt-token').value = '';
       if (data.node) renderNode(data.node);
-
-      if (data.ok) {
-        showAlert(data.message || 'Đã cập nhật Token mới và khởi động lại tool!', 'ok');
-        setTimeout(() => void loadStatus(), 2500);
-      } else {
-        showAlert(data.error || 'Cập nhật Token thất bại.', 'error');
-      }
+      showAlert(data.ok ? data.message || 'Đã cập nhật Token!' : data.error || 'Thất bại.', data.ok ? 'ok' : 'error');
+      if (data.ok) setTimeout(() => void loadStatus(), 2500);
     } catch (err) {
       $('portal-main-token').value = '';
       $('portal-alt-token').value = '';
@@ -343,6 +507,7 @@
   });
 
   $('portal-logout-btn').addEventListener('click', async () => {
+    await cancelQrLogin();
     try {
       await fetch('/api/portal/logout', { method: 'POST', credentials: 'same-origin' });
     } catch {

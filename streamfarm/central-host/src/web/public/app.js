@@ -701,15 +701,97 @@
     if (adminEmailPwd) adminEmailPwd.value = '';
     const adminMfa = $('admin-mfa-code');
     if (adminMfa) adminMfa.value = '';
+    stopAdminQrPolling();
   }
 
   let currentPortalTag = '';
   let adminMfaSessionId = '';
+  let adminQrSessionId = '';
+  let adminQrExpiresAt = 0;
+  let adminQrPollTimer = null;
+  let adminQrTickTimer = null;
+
+  function stopAdminQrPolling() {
+    if (adminQrPollTimer) { clearInterval(adminQrPollTimer); adminQrPollTimer = null; }
+    if (adminQrTickTimer) { clearInterval(adminQrTickTimer); adminQrTickTimer = null; }
+  }
+
+  function showAdminQrAlert(msg) {
+    const el = $('admin-qr-alert');
+    if (!el) return;
+    if (!msg) { el.classList.add('hidden'); el.textContent = ''; return; }
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
+  async function startAdminQrLogin() {
+    const tag = $('token-vps-tag').value;
+    if (!tag) return;
+    stopAdminQrPolling();
+    adminQrSessionId = '';
+    showAdminQrAlert('');
+    const ov = $('admin-qr-status-overlay');
+    ov.classList.remove('hidden');
+    ov.textContent = 'Đang tạo mã QR...';
+    $('btn-admin-qr-start').disabled = true;
+    $('btn-admin-qr-cancel').classList.add('hidden');
+    try {
+      const res = await api(`/api/vps/${encodeURIComponent(tag)}/qr/start`, {
+        method: 'POST',
+        body: JSON.stringify({ accountRole: $('admin-qr-role').value || 'MAIN' }),
+      });
+      adminQrSessionId = res.qrSessionId;
+      adminQrExpiresAt = Number(res.expiresAt) || Date.now() + 120000;
+      $('admin-qr-svg').innerHTML = res.qrSvg || '';
+      ov.classList.add('hidden');
+      $('btn-admin-qr-cancel').classList.remove('hidden');
+      const tick = () => {
+        const s = Math.max(0, Math.floor((adminQrExpiresAt - Date.now()) / 1000));
+        $('admin-qr-timer').textContent = `Còn ${Math.floor(s / 60)}:${s % 60 < 10 ? '0' : ''}${s % 60}`;
+      };
+      tick();
+      adminQrTickTimer = setInterval(tick, 1000);
+      adminQrPollTimer = setInterval(async () => {
+        if (!adminQrSessionId) return;
+        try {
+          const stRes = await api(`/api/vps/${encodeURIComponent(tag)}/qr/status?id=${encodeURIComponent(adminQrSessionId)}`);
+          if (stRes.state === 'SCANNED') {
+            ov.classList.remove('hidden');
+            ov.textContent = `Đã quét: ${stRes.user?.username || ''} — Bấm Đăng nhập trên điện thoại!`;
+          } else if (stRes.state === 'CONFIRMING') {
+            ov.classList.remove('hidden');
+            ov.textContent = 'Đang hoàn tất...';
+          } else if (stRes.state === 'SUCCESS') {
+            stopAdminQrPolling();
+            adminQrSessionId = '';
+            closeAllModals();
+            toast(`[${tag}] ${stRes.message || 'Đăng nhập QR thành công!'}`);
+          } else if (['CANCELLED', 'EXPIRED', 'FAILED', 'CAPTCHA_REQUIRED', 'RATE_LIMITED'].includes(stRes.state)) {
+            stopAdminQrPolling();
+            adminQrSessionId = '';
+            $('btn-admin-qr-cancel').classList.add('hidden');
+            ov.classList.remove('hidden');
+            ov.textContent = 'Đã hết hạn / Đã hủy';
+            showAdminQrAlert(stRes.error || 'Phiên QR kết thúc.');
+          }
+        } catch {
+          // wait next poll
+        }
+      }, 1800);
+    } catch (err) {
+      ov.classList.remove('hidden');
+      ov.textContent = 'Lỗi tạo QR';
+      showAdminQrAlert(err.message);
+    } finally {
+      $('btn-admin-qr-start').disabled = false;
+    }
+  }
 
   function switchAdminAuthTab(tabName) {
     document.querySelectorAll('[data-auth-tab]').forEach((b) => {
       b.classList.toggle('active', b.dataset.authTab === tabName);
     });
+    $('admin-auth-pane-qr').classList.toggle('active', tabName === 'qr');
     $('admin-auth-pane-email').classList.toggle('active', tabName === 'email');
     $('admin-auth-pane-token').classList.toggle('active', tabName === 'token');
   }
@@ -727,6 +809,8 @@
 
   function openTokenOrEmailModal(tag) {
     adminMfaSessionId = '';
+    adminQrSessionId = '';
+    stopAdminQrPolling();
     $('token-modal-tag').textContent = tag;
     $('token-vps-tag').value = tag;
     $('admin-main-token').value = '';
@@ -736,9 +820,15 @@
     $('admin-mfa-code').value = '';
     $('admin-mfa-form').classList.add('hidden');
     $('admin-email-form').classList.remove('hidden');
+    $('admin-qr-svg').innerHTML = '';
+    $('admin-qr-timer').textContent = 'Chưa tạo mã';
+    $('admin-qr-status-overlay').classList.remove('hidden');
+    $('admin-qr-status-overlay').textContent = 'Đang tạo mã QR...';
+    showAdminQrAlert('');
     showAdminEmailAlert('');
-    switchAdminAuthTab('email');
+    switchAdminAuthTab('qr');
     openModal('modal-token');
+    void startAdminQrLogin();
   }
 
   async function generatePortalLink(tag) {
@@ -1212,7 +1302,29 @@
     }
   });
 
-  // Admin Email/Pass + 2FA + Portal Link controls
+  // Admin QR / Email/Pass + 2FA + Portal Link controls
+  $('btn-admin-qr-start').addEventListener('click', () => void startAdminQrLogin());
+  $('btn-admin-qr-cancel').addEventListener('click', async () => {
+    const tag = $('token-vps-tag').value;
+    const sid = adminQrSessionId;
+    stopAdminQrPolling();
+    adminQrSessionId = '';
+    $('btn-admin-qr-cancel').classList.add('hidden');
+    $('admin-qr-status-overlay').classList.remove('hidden');
+    $('admin-qr-status-overlay').textContent = 'Đã hủy';
+    if (tag && sid) {
+      try {
+        await api(`/api/vps/${encodeURIComponent(tag)}/qr/cancel`, {
+          method: 'POST',
+          body: JSON.stringify({ qrSessionId: sid }),
+        });
+      } catch {
+        // ignore
+      }
+    }
+  });
+  $('admin-qr-role').addEventListener('change', () => void startAdminQrLogin());
+
   document.querySelectorAll('[data-auth-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchAdminAuthTab(btn.dataset.authTab));
   });

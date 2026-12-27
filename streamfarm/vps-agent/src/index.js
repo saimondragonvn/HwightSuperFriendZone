@@ -202,6 +202,36 @@ function startVpsAgent(configOrPath) {
     if (typeof cb === 'function') cb(result);
   });
 
+  socket.on('cmd:qr_start', async (payload = {}, cb) => {
+    let result;
+    try {
+      result = await pm.startQrLogin({ accountRole: payload.accountRole || 'MAIN' });
+    } catch (err) {
+      result = { ok: false, state: 'FAILED', error: redactor.redact(err.message) };
+    }
+    if (typeof cb === 'function') cb(result);
+  });
+
+  socket.on('cmd:qr_status', (payload = {}, cb) => {
+    let result;
+    try {
+      result = pm.getQrLoginStatus(payload.qrSessionId);
+    } catch (err) {
+      result = { ok: false, state: 'FAILED', error: redactor.redact(err.message) };
+    }
+    emitTelemetry();
+    if (typeof cb === 'function') cb(result);
+  });
+
+  socket.on('cmd:qr_cancel', (payload = {}, cb) => {
+    try {
+      const result = pm.cancelQrLogin(payload.qrSessionId);
+      if (typeof cb === 'function') cb(result);
+    } catch (err) {
+      if (typeof cb === 'function') cb({ ok: false, error: redactor.redact(err.message) });
+    }
+  });
+
   socket.on('cmd:email_login', async (payload = {}, cb) => {
     let result;
     try {
@@ -273,6 +303,9 @@ function startVpsAgent(configOrPath) {
       socket.disconnect();
     } catch {
       // ignore
+    }
+    if (pm.remoteAuth && typeof pm.remoteAuth.shutdownAll === 'function') {
+      pm.remoteAuth.shutdownAll();
     }
     await pm.stop();
   };

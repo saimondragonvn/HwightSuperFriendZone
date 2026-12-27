@@ -6,6 +6,7 @@ const {
   computeAdminSessionToken,
   computeDaysUntilExpiry,
 } = require('../utils/security');
+const { generateQrSvg } = require('../utils/qrSvg');
 
 const MAX_BUFFERED_LINES_PER_VPS = 180;
 
@@ -40,6 +41,8 @@ class AgentHub {
     this.agentConnectedAt = new Map();
     // Map<vpsTag, Array<{ ts, level, line, isError, isTokenDie }>>
     this.logBuffers = new Map();
+    // Set<qrSessionId> đảm bảo chỉ ghi incident QR_LOGIN_OK đúng 1 lần duy nhất
+    this.completedQrSessions = new Set();
     this.onTokenDieHandler = null;
     this.onNodeStatusHandler = null;
 
@@ -445,6 +448,126 @@ class AgentHub {
         resolve(response);
       });
     });
+  }
+
+  async startQrLoginOnVps(vpsTag, { accountRole = 'MAIN', actor = 'customer:portal' } = {}) {
+    const tag = String(vpsTag || '').trim().toUpperCase();
+    const node = this.db.getVpsByTag(tag);
+    if (!node) {
+      return { ok: false, state: 'NOT_FOUND', error: `Không tìm thấy cấu hình VPS [${tag}].` };
+    }
+    const role = String(accountRole || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+    const res = await this.sendRpc(
+      tag,
+      'cmd:qr_start',
+      { accountRole: role },
+      Math.max(this.config.agentRpcTimeoutMs, 20000)
+    );
+    if (!res.ok || !res.qrUrl) {
+      return {
+        ok: false,
+        offline: Boolean(res.offline),
+        state: String(res.state || (res.offline ? 'OFFLINE' : 'FAILED')),
+        error: redactSecrets(res.error || 'Không thể tạo mã QR Discord trên VPS lúc này.'),
+      };
+    }
+
+    let qrSvg = '';
+    try {
+      qrSvg = await generateQrSvg(res.qrUrl);
+    } catch (err) {
+      return { ok: false, state: 'FAILED', error: `Không thể dựng ảnh QR cục bộ (${err.message}).` };
+    }
+
+    const inc = this.db.addIncident({
+      vps_tag: tag,
+      customer_discord_id: node.customer_discord_id,
+      level: 'INFO',
+      category: 'QR_SESSION_STARTED',
+      message: `Đã tạo phiên quét QR Discord (${role}) trên ${tag} (${actor}).`,
+    });
+    this.broadcastIncident(inc);
+
+    return {
+      ok: true,
+      qrSessionId: res.qrSessionId,
+      accountRole: role,
+      state: res.state || 'WAITING_SCAN',
+      qrSvg,
+      expiresAt: res.expiresAt,
+      proxyUsed: Boolean(res.proxyUsed),
+      message: redactSecrets(
+        res.message || 'Mở App Discord trên điện thoại → Cài đặt → Quét mã QR bên dưới.'
+      ),
+    };
+  }
+
+  async getQrLoginStatusOnVps(vpsTag, { qrSessionId, actor = 'customer:portal' } = {}) {
+    const tag = String(vpsTag || '').trim().toUpperCase();
+    const node = this.db.getVpsByTag(tag);
+    if (!node) {
+      return { ok: false, state: 'NOT_FOUND', error: `Không tìm thấy cấu hình VPS [${tag}].` };
+    }
+    const sid = String(qrSessionId || '').trim();
+    if (!sid) {
+      return { ok: false, state: 'EXPIRED', error: 'Thiếu mã phiên QR.' };
+    }
+
+    const res = await this.sendRpc(tag, 'cmd:qr_status', { qrSessionId: sid }, 10000);
+    if (res.offline) {
+      return {
+        ok: false,
+        offline: true,
+        state: 'OFFLINE',
+        error: redactSecrets(res.error || 'VPS đang mất kết nối.'),
+      };
+    }
+
+    const state = String(res.state || 'EXPIRED');
+    const role = String(res.accountRole || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+
+    if (state === 'SUCCESS' && !this.completedQrSessions.has(sid)) {
+      this.completedQrSessions.add(sid);
+      if (this.completedQrSessions.size > 300) {
+        const first = this.completedQrSessions.values().next().value;
+        if (first) this.completedQrSessions.delete(first);
+      }
+      this.db.resetTokenDieNotified(tag);
+      this.db.updateAgentTelemetry(tag, {
+        status: 'RUNNING',
+        lastError: '',
+        accountTag: role === 'MAIN' ? res.accountTag || node.account_tag : node.account_tag,
+      });
+      const inc = this.db.addIncident({
+        vps_tag: tag,
+        customer_discord_id: node.customer_discord_id,
+        level: 'INFO',
+        category: 'QR_LOGIN_OK',
+        message: `Đã đăng nhập ${role} thành công bằng quét mã QR Discord trên ${tag} (${actor}).`,
+      });
+      this.broadcastIncident(inc);
+      this.broadcastNodeUpdate(tag);
+    }
+
+    return {
+      ok: res.ok !== false && !['FAILED', 'CAPTCHA_REQUIRED', 'RATE_LIMITED'].includes(state),
+      qrSessionId: sid,
+      accountRole: role,
+      state,
+      user: res.user || null,
+      expiresAt: res.expiresAt || 0,
+      accountTag: res.accountTag || '',
+      message: res.message ? redactSecrets(res.message) : '',
+      error: res.error ? redactSecrets(res.error) : '',
+    };
+  }
+
+  async cancelQrLoginOnVps(vpsTag, { qrSessionId } = {}) {
+    const tag = String(vpsTag || '').trim().toUpperCase();
+    const sid = String(qrSessionId || '').trim();
+    if (!sid) return { ok: true, state: 'CANCELLED' };
+    await this.sendRpc(tag, 'cmd:qr_cancel', { qrSessionId: sid }, 6000);
+    return { ok: true, state: 'CANCELLED' };
   }
 
   async loginWithEmailOnVps(vpsTag, { login, password, accountRole = 'MAIN', actor = 'customer:portal' }) {

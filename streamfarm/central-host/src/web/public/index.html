@@ -740,12 +740,37 @@
         <button type="button" class="btn btn-ghost btn-xs modal-close">Đóng</button>
       </div>
       <div class="mini-tabs">
-        <button type="button" class="mini-tab active" data-auth-tab="email">1. Email / Pass (+2FA)</button>
-        <button type="button" class="mini-tab" data-auth-tab="token">2. Dán Token Thủ Công</button>
+        <button type="button" class="mini-tab active" data-auth-tab="qr">1. Quét QR Discord</button>
+        <button type="button" class="mini-tab" data-auth-tab="token">2. Dán Token</button>
+        <button type="button" class="mini-tab" data-auth-tab="email">3. Mail / Pass</button>
       </div>
       <input id="token-vps-tag" type="hidden" />
-      <div id="admin-auth-pane-email" class="setup-pane active">
-        <p class="muted">Gửi thẳng qua WebSocket xuống VPS này để gọi Discord <code>/auth/login</code> từ chính IP VPS (KHÔNG lưu email/mật khẩu ở DB hay log).</p>
+      <div id="admin-auth-pane-qr" class="setup-pane active">
+        <p class="muted">Khuyên dùng: Quét mã QR bằng App Discord (giống Discord gốc — <strong>không mật khẩu, không CAPTCHA</strong>). Link gửi khách dùng nút <strong>Link Khách</strong> ở ngoài bảng.</p>
+        <div id="admin-qr-alert" class="inline-alert error hidden" style="margin-bottom:10px;"></div>
+        <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:center;padding:8px 0;">
+          <div id="admin-qr-box" style="width:184px;height:184px;background:#fff;border-radius:10px;padding:6px;display:grid;place-items:center;position:relative;overflow:hidden;">
+            <div id="admin-qr-svg" style="width:100%;height:100%;display:grid;place-items:center;"></div>
+            <div id="admin-qr-status-overlay" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px;background:rgba(255,255,255,0.9);color:#111827;font-size:12px;font-weight:600;">Bấm Tạo mã QR</div>
+          </div>
+          <div style="flex:1;min-width:180px;display:flex;flex-direction:column;gap:8px;">
+            <div class="field">
+              <label for="admin-qr-role">Tài khoản cần quét</label>
+              <select id="admin-qr-role">
+                <option value="MAIN">MAIN_TOKEN (Chính)</option>
+                <option value="ALT">ALT_TOKEN (Phụ Go Live)</option>
+              </select>
+            </div>
+            <div class="mono-pill" id="admin-qr-timer">Chưa tạo mã</div>
+            <div style="display:flex;gap:8px;">
+              <button type="button" id="btn-admin-qr-start" class="btn btn-primary btn-sm">Tạo mã QR mới</button>
+              <button type="button" id="btn-admin-qr-cancel" class="btn btn-ghost btn-sm hidden">Hủy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="admin-auth-pane-email" class="setup-pane">
+        <div class="inline-alert error" style="margin-bottom:10px;">⚠️ Mail/Pass trên IP VPS dễ bị CAPTCHA / Reset Password. Hãy ưu tiên tab <strong>1. Quét QR Discord</strong>!</div>
         <div id="admin-email-alert" class="inline-alert error hidden" style="margin-bottom:10px;"></div>
         <form id="admin-email-form" class="stack-md">
           <div class="field">

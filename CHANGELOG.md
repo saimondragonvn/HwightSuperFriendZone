@@ -2,6 +2,27 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.12.0] — 2026-12-27 16:31:16
+- **Release**: `v1.12.0 — Them-dang-nhap-quet-ma-qr-discord (2026-12-27)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.11.1`)
+- **Summary**: Them dang nhap Quet Ma QR Discord Remote Auth v2 (khong pass, khong CAPTCHA, SVG cuc bo zero-dep) lam phuong thuc chinh
+- **Diff Stat**: `12 files changed, 801 insertions(+), 140 deletions(-)`
+- **Key Files**:
+- + `streamfarm/central-host/src/utils/qrSvg.js` (added)
+- + `streamfarm/vps-agent/src/discordRemoteAuth.js` (added)
+- ~ `streamfarm/central-host/src/bot/panelV2.js` (modified)
+- ~ `streamfarm/central-host/src/hub/agentHub.js` (modified)
+- ~ `streamfarm/central-host/src/utils/installScript.js` (modified)
+- ~ `streamfarm/central-host/src/web/public/app.js` (modified)
+- ~ `streamfarm/central-host/src/web/public/index.html` (modified)
+- ~ `streamfarm/central-host/src/web/public/portal.html` (modified)
+- ~ `streamfarm/central-host/src/web/public/portal.js` (modified)
+- ~ `streamfarm/central-host/src/web/server.js` (modified)
+- ~ `streamfarm/streambadge-source.tar.gz` (modified)
+- ~ `streamfarm/vps-agent/src/discordAuth.js` (modified)
+- ~ `streamfarm/vps-agent/src/index.js` (modified)
+- ~ `streamfarm/vps-agent/src/processManager.js` (modified)
+
 ## [v1.11.1] — 2026-12-27 15:57:26
 - **Release**: `v1.11.1 — Tang-timeout-proxy-ssh-provision-len-560s (2026-12-27)`
 - **Level / Type**: `PATCH` / `fix` (from `v1.11.0`)

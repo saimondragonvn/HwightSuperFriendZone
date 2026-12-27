@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Đăng Nhập VPS StreamFarming — Cổng Khách Hàng</title>
+  <title>Quét Mã QR Đăng Nhập — StreamFarming VPS</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -15,12 +15,12 @@
       place-items: center;
       padding: 24px 16px;
       background:
-        radial-gradient(circle at 50% 0%, rgba(88, 101, 242, 0.12), transparent 52%),
+        radial-gradient(circle at 50% 0%, rgba(88, 101, 242, 0.14), transparent 54%),
         var(--bg);
     }
     .portal-card {
       width: 100%;
-      max-width: 500px;
+      max-width: 540px;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 14px;
@@ -32,7 +32,7 @@
       justify-content: space-between;
       align-items: flex-start;
       gap: 12px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     .portal-meta-grid {
       display: grid;
@@ -44,7 +44,7 @@
       background: var(--surface-elevated);
       border: 1px solid var(--border);
       border-radius: 9px;
-      padding: 10px 12px;
+      padding: 9px 12px;
     }
     .portal-meta-label {
       display: block;
@@ -60,19 +60,9 @@
       color: var(--text);
       word-break: break-all;
     }
-    .portal-security-note {
-      font-size: 12px;
-      color: #a5b4fc;
-      background: rgba(88, 101, 242, 0.09);
-      border: 1px solid rgba(88, 101, 242, 0.28);
-      border-radius: 9px;
-      padding: 10px 12px;
-      margin-bottom: 16px;
-      line-height: 1.5;
-    }
     .portal-tabs {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: 1.3fr 1fr 1fr;
       gap: 6px;
       background: var(--bg);
       border: 1px solid var(--border);
@@ -85,9 +75,9 @@
       background: transparent;
       color: var(--text-muted);
       font-family: inherit;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
-      padding: 8px 10px;
+      padding: 8px 8px;
       border-radius: 6px;
       cursor: pointer;
       transition: background 0.15s ease, color 0.15s ease;
@@ -99,6 +89,85 @@
     }
     .portal-pane { display: none; }
     .portal-pane.active { display: block; }
+    .qr-layout {
+      display: grid;
+      grid-template-columns: 212px 1fr;
+      gap: 18px;
+      align-items: center;
+    }
+    .qr-box {
+      width: 212px;
+      height: 212px;
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 8px;
+      display: grid;
+      place-items: center;
+      position: relative;
+      overflow: hidden;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    }
+    .qr-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .qr-box.is-dimmed svg {
+      opacity: 0.16;
+      filter: blur(2px);
+    }
+    .qr-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 14px;
+      gap: 8px;
+      color: #111827;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.86);
+    }
+    .qr-avatar {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      border: 3px solid #5865f2;
+      object-fit: cover;
+      background: #2b2d31;
+    }
+    .qr-info h2 {
+      font-size: 16px;
+      margin-bottom: 6px;
+    }
+    .qr-steps {
+      margin: 8px 0 12px;
+      padding-left: 18px;
+      color: var(--text-muted);
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+    .qr-countdown {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #a5b4fc;
+      background: rgba(88, 101, 242, 0.12);
+      border: 1px solid rgba(88, 101, 242, 0.3);
+      border-radius: 6px;
+      padding: 4px 8px;
+      margin-bottom: 10px;
+    }
+    .qr-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
     .portal-footer-actions {
       display: flex;
       justify-content: space-between;
@@ -128,6 +197,12 @@
       color: #fff;
       background: rgba(88, 101, 242, 0.18);
     }
+    .inline-alert {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
     .inline-alert.ok {
       background: rgba(34, 197, 94, 0.12);
       border: 1px solid rgba(34, 197, 94, 0.35);
@@ -138,14 +213,16 @@
       border: 1px solid rgba(245, 158, 11, 0.35);
       color: #fde68a;
     }
-    .inline-alert {
-      padding: 10px 12px;
-      border-radius: 8px;
-      font-size: 12.5px;
-      line-height: 1.5;
+    .inline-alert.error {
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
     }
-    @media (max-width: 480px) {
+    @media (max-width: 560px) {
       .portal-card { padding: 20px; }
+      .qr-layout { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+      .qr-steps { text-align: left; }
+      .qr-actions { justify-content: center; }
       .portal-meta-grid { grid-template-columns: 1fr; }
     }
   </style>
@@ -169,7 +246,7 @@
       <div class="portal-head">
         <div>
           <div class="brand-mark" style="margin-bottom:6px;">
-            <span>CỔNG ĐĂNG NHẬP RIÊNG • KHÔNG LƯU MẬT KHẨU</span>
+            <span>ĐĂNG NHẬP CHÍNH THỨC DISCORD QR • KHÔNG CẦN MẬT KHẨU</span>
           </div>
           <h1>VPS <span id="portal-vps-tag">--</span></h1>
         </div>
@@ -195,29 +272,90 @@
         </div>
       </div>
 
-      <div class="portal-security-note">
-        <strong>Tại sao đăng nhập Mail/Pass ở đây đỡ bị Token Die?</strong><br />
-        Yêu cầu đăng nhập chạy trực tiếp từ <strong>đúng IP VPS của bạn</strong> với dấu vân tay Windows Desktop đồng bộ — không bị lệch IP/trình duyệt như copy Token từ máy cá nhân.
-        Hệ thống <strong>tuyệt đối KHÔNG lưu Email, Mật khẩu hay mã 2FA</strong> ở bất kỳ đâu (chỉ giữ Token mới trong <code>.env</code> <code>chmod 600</code> trên VPS riêng của bạn).
-      </div>
-
       <div id="portal-alert" class="inline-alert hidden" style="margin-bottom:14px;" role="alert"></div>
 
-      <div class="portal-tabs" role="tablist">
-        <button type="button" class="portal-tab active" data-ptab="email">1. Mail &amp; Mật Khẩu (Khuyên dùng)</button>
-        <button type="button" class="portal-tab" data-ptab="token">2. Dán Token Thủ Công</button>
+      <div id="portal-role-wrap" class="field hidden" style="margin-bottom:12px;">
+        <label for="portal-role-select">Chọn tài khoản cần đăng nhập</label>
+        <select id="portal-role-select">
+          <option value="MAIN">Tài khoản chính (MAIN_TOKEN)</option>
+          <option value="ALT">Tài khoản phụ xem Stream (ALT_TOKEN)</option>
+        </select>
       </div>
 
-      <!-- TAB 1: EMAIL / PASSWORD + 2FA -->
-      <div id="portal-pane-email" class="portal-pane active">
-        <form id="portal-email-form" class="stack-md">
-          <div id="portal-role-wrap" class="field hidden">
-            <label for="portal-role-select">Chọn tài khoản cần đăng nhập</label>
-            <select id="portal-role-select">
-              <option value="MAIN">Tài khoản chính (MAIN_TOKEN)</option>
-              <option value="ALT">Tài khoản phụ xem Stream (ALT_TOKEN)</option>
-            </select>
+      <div class="portal-tabs" role="tablist">
+        <button type="button" class="portal-tab active" data-ptab="qr">1. Quét QR Discord (Khuyên dùng)</button>
+        <button type="button" class="portal-tab" data-ptab="token">2. Dán Token</button>
+        <button type="button" class="portal-tab" data-ptab="email">3. Mail / Pass</button>
+      </div>
+
+      <!-- TAB 1: DISCORD QR REMOTE AUTH V2 (DEFAULT) -->
+      <div id="portal-pane-qr" class="portal-pane active">
+        <div class="qr-layout">
+          <div id="portal-qr-box" class="qr-box">
+            <div id="portal-qr-svg-wrap" style="width:100%;height:100%;display:grid;place-items:center;"></div>
+            <div id="portal-qr-overlay" class="qr-overlay">
+              <span id="portal-qr-overlay-text">Đang tạo mã QR từ Discord...</span>
+            </div>
           </div>
+          <div class="qr-info">
+            <h2>Đăng nhập bằng mã QR</h2>
+            <div class="qr-countdown">
+              <span>Thời gian còn lại:</span>
+              <strong id="portal-qr-timer">--:--</strong>
+            </div>
+            <ol class="qr-steps">
+              <li>Mở ứng dụng <strong>Discord</strong> trên điện thoại</li>
+              <li>Vào <strong>Cài đặt (Settings)</strong> → <strong>Quét mã QR</strong></li>
+              <li>Quét mã bên trái và bấm <strong>Đăng nhập</strong></li>
+            </ol>
+            <p class="muted" style="margin:0 0 10px;font-size:11.5px;">
+              Giống hệt màn hình đăng nhập gốc của Discord — <strong>không nhập mật khẩu, không CAPTCHA, tự qua 2FA trên điện thoại</strong>.
+            </p>
+            <div class="qr-actions">
+              <button type="button" id="portal-qr-refresh-btn" class="btn btn-primary btn-sm">Tạo mã QR mới</button>
+              <button type="button" id="portal-qr-cancel-btn" class="btn btn-ghost btn-sm hidden">Hủy mã</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: MANUAL TOKEN FALLBACK -->
+      <div id="portal-pane-token" class="portal-pane">
+        <form id="portal-token-form" class="stack-md">
+          <div class="field">
+            <label for="portal-main-token">MAIN_TOKEN mới *</label>
+            <input
+              id="portal-main-token"
+              type="password"
+              autocomplete="off"
+              placeholder="Dán MAIN_TOKEN mới..."
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="portal-alt-token">ALT_TOKEN mới (bỏ trống nếu không đổi)</label>
+            <input
+              id="portal-alt-token"
+              type="password"
+              autocomplete="off"
+              placeholder="Chỉ điền khi VPS bật Go Live Stream có ALT_TOKEN"
+            />
+          </div>
+          <p class="muted" style="margin:0;font-size:12px;">
+            Chỉ ghi thẳng vào <code>.env</code> (<code>chmod 600</code>) trên VPS riêng của bạn, không lưu log.
+          </p>
+          <button type="submit" id="portal-token-submit" class="btn btn-primary btn-full">
+            Ghi Token &amp; Khởi Động Lại VPS
+          </button>
+        </form>
+      </div>
+
+      <!-- TAB 3: EMAIL / PASSWORD (SECONDARY WARNING) -->
+      <div id="portal-pane-email" class="portal-pane">
+        <div class="inline-alert warn" style="margin-bottom:12px;">
+          <strong>⚠️ Lưu ý:</strong> Đăng nhập Mail/Pass trực tiếp từ IP VPS <strong>dễ bị Discord hỏi CAPTCHA hoặc Reset Password</strong>. Khuyên bạn ưu tiên tab <strong>1. Quét QR Discord</strong>!
+        </div>
+        <form id="portal-email-form" class="stack-md">
           <div class="field">
             <label for="portal-email-input">Email hoặc Số điện thoại Discord</label>
             <input
@@ -238,8 +376,8 @@
               required
             />
           </div>
-          <button type="submit" id="portal-email-submit" class="btn btn-primary btn-full">
-            Đăng Nhập An Toàn Qua IP VPS
+          <button type="submit" id="portal-email-submit" class="btn btn-secondary btn-full">
+            Vẫn Đăng Nhập Bằng Mail/Pass
           </button>
         </form>
 
@@ -273,37 +411,6 @@
           </button>
           <button type="button" id="portal-mfa-cancel" class="btn btn-ghost btn-full btn-sm">
             ← Quay lại nhập Email/Mật khẩu
-          </button>
-        </form>
-      </div>
-
-      <!-- TAB 2: MANUAL TOKEN FALLBACK -->
-      <div id="portal-pane-token" class="portal-pane">
-        <form id="portal-token-form" class="stack-md">
-          <div class="field">
-            <label for="portal-main-token">MAIN_TOKEN mới *</label>
-            <input
-              id="portal-main-token"
-              type="password"
-              autocomplete="off"
-              placeholder="Dán MAIN_TOKEN mới..."
-              required
-            />
-          </div>
-          <div class="field">
-            <label for="portal-alt-token">ALT_TOKEN mới (bỏ trống nếu không đổi)</label>
-            <input
-              id="portal-alt-token"
-              type="password"
-              autocomplete="off"
-              placeholder="Chỉ điền khi VPS bật Go Live Stream có ALT_TOKEN"
-            />
-          </div>
-          <p class="muted" style="margin:0;font-size:12px;">
-            Dùng tab này khi Discord yêu cầu CAPTCHA trên IP VPS hoặc bạn muốn cập nhật Token trực tiếp.
-          </p>
-          <button type="submit" id="portal-token-submit" class="btn btn-primary btn-full">
-            Ghi Token &amp; Khởi Động Lại VPS
           </button>
         </form>
       </div>

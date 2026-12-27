@@ -801,6 +801,50 @@ function createWebServer({ config, db }) {
     return res.json({ ok: true });
   });
 
+  app.post('/api/portal/qr/start', requirePortal, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { node, session } = req.portal;
+    const accountRole = String(req.body?.accountRole || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+
+    const result = await hubRef.startQrLoginOnVps(node.vps_tag, {
+      accountRole,
+      actor: `customer:${session.customer_discord_id}:qr`,
+    });
+    const freshNode = db.getVpsByTag(node.vps_tag) || node;
+    return res.status(result.ok ? 200 : result.offline ? 503 : 400).json({
+      ...result,
+      node: sanitizeNodeForPortal(freshNode, session.expires_at),
+    });
+  });
+
+  app.get('/api/portal/qr/status', requirePortal, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { node, session } = req.portal;
+    const qrSessionId = String(req.query.id || '').trim();
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+
+    const result = await hubRef.getQrLoginStatusOnVps(node.vps_tag, {
+      qrSessionId,
+      actor: `customer:${session.customer_discord_id}:qr`,
+    });
+    const freshNode = db.getVpsByTag(node.vps_tag) || node;
+    return res.json({
+      ...result,
+      node: sanitizeNodeForPortal(freshNode, session.expires_at),
+    });
+  });
+
+  app.post('/api/portal/qr/cancel', requirePortal, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { node } = req.portal;
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    const result = await hubRef.cancelQrLoginOnVps(node.vps_tag, {
+      qrSessionId: String(req.body?.qrSessionId || '').trim(),
+    });
+    return res.json(result);
+  });
+
   app.post('/api/portal/login', requirePortal, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const { node, session } = req.portal;
@@ -997,6 +1041,34 @@ function createWebServer({ config, db }) {
       expiresAt: linkInfo.expiresAt,
       isLocalHub: linkInfo.isLocalHub,
     });
+  });
+
+  app.post('/api/vps/:tag/qr/start', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const accountRole = String(req.body?.accountRole || 'MAIN').trim().toUpperCase() === 'ALT' ? 'ALT' : 'MAIN';
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    const result = await hubRef.startQrLoginOnVps(tag, { accountRole, actor: 'admin:qr' });
+    return res.status(result.ok ? 200 : result.offline ? 503 : 400).json(result);
+  });
+
+  app.get('/api/vps/:tag/qr/status', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    const qrSessionId = String(req.query.id || '').trim();
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    const result = await hubRef.getQrLoginStatusOnVps(tag, { qrSessionId, actor: 'admin:qr' });
+    return res.json(result);
+  });
+
+  app.post('/api/vps/:tag/qr/cancel', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const tag = String(req.params.tag || '').trim().toUpperCase();
+    if (!hubRef) return res.status(503).json({ ok: false, error: 'AgentHub chưa sẵn sàng.' });
+    const result = await hubRef.cancelQrLoginOnVps(tag, {
+      qrSessionId: String(req.body?.qrSessionId || '').trim(),
+    });
+    return res.json(result);
   });
 
   app.post('/api/vps/:tag/email-login', requireAdmin, async (req, res) => {
